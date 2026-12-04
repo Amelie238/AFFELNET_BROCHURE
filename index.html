@@ -14,6 +14,7 @@
   button { font: inherit; padding: 6px 12px; border: 1px solid var(--line); background: var(--soft); border-radius: 6px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.small { padding: 2px 8px; font-size: 12px; }
   button:disabled { opacity: .5; cursor: default; }
   .chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
   .chip { padding: 3px 10px; border-radius: 999px; border:1px solid var(--line); background: var(--soft); cursor:pointer; user-select:none; }
@@ -24,25 +25,32 @@
   #msg.info { display:block; background:#eff6ff; color:#1e40af; }
   #msg.err { display:block; background:#fef2f2; color:var(--bad); }
   #msg.okk { display:block; background:#f0fdf4; color:var(--ok); }
-  input[type=text], input[type=search], input[type=number] { font: inherit; padding: 4px 8px; border:1px solid var(--line); border-radius:6px; }
-  table { border-collapse: collapse; width: 100%; }
+  input[type=search], input[type=number] { font: inherit; padding: 3px 6px; border:1px solid var(--line); border-radius:6px; }
+  input[type=number] { width: 64px; }
+  input[type=checkbox] { width: 15px; height: 15px; cursor: pointer; }
+  .wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; min-width: 1050px; }
   th, td { text-align:left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { position: sticky; top: 0; background: #fff; font-size: 12px; color: var(--muted); z-index: 1; }
+  th { position: sticky; top: 0; background: #fff; font-size: 12px; color: var(--muted); z-index: 1; white-space: nowrap; }
+  th.sortable { cursor: pointer; user-select: none; }
+  th.sortable:hover { color: var(--accent); }
+  th.sorted { color: var(--accent); }
   td.num, th.num { text-align: right; white-space: nowrap; }
+  td.c { text-align: center; }
   .tag { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px; white-space:nowrap; }
   .t-exact { background:#dcfce7; color:var(--ok); }
   .t-code { background:#fef3c7; color:var(--warn); }
   .t-none { background:#fee2e2; color:var(--bad); }
   .t-manuel { background:#e0e7ff; color:#3730a3; }
+  .t-prop { background:#cffafe; color:#0e7490; }
   tr.alert > td { background:#fffafa; }
+  tr.checked > td { background:#f0f7ff; }
   .detail { background: var(--soft); border:1px solid var(--line); border-radius:8px; padding:8px; margin:4px 0 8px; }
   .detail h4 { margin: 0 0 6px; font-size: 12px; }
   .prop { display:flex; gap:8px; align-items:center; padding:4px 0; border-bottom:1px dashed var(--line); }
   .prop:last-child { border-bottom:0; }
   .prop .l { flex:1; }
   .prop .s { color: var(--muted); font-size: 11px; }
-  .manual { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; }
-  .manual input { width: 70px; }
   .muted { color: var(--muted); }
   .diff { color: var(--warn); font-weight: 600; }
 </style>
@@ -52,12 +60,12 @@
 
 <div class="bar">
   <button id="btnReload">↻ Recharger / Analyser</button>
-  <button id="btnApply" class="primary" disabled>Appliquer les correspondances automatiques</button>
+  <button id="btnApply" class="primary" disabled>Écrire la sélection (0)</button>
   <input type="search" id="search" placeholder="Filtrer (établissement, formation…)" size="32">
 </div>
 <div id="msg"></div>
 <div class="chips" id="chips"></div>
-<div id="out"></div>
+<div class="wrap" id="out"></div>
 
 <script>
 (function () {
@@ -77,8 +85,10 @@
       G: 'Nb présents G',
       T: 'Nb présents Total'
     },
+    optcols: { libetab: 'Libetab' },   // colonne facultative
     scols: { etab: 'etab', libmef: 'libmef', mefst11u: 'mefst11u', libmefu: 'libmefu', sexe: 'Sexe' }
   };
+  var MAX_ROWS = 500;
 
   // ---------- Utilitaires ----------
   function norm(s) {
@@ -104,7 +114,14 @@
   }
 
   // ---------- État ----------
-  var S = { tableId: null, cols: {}, data: null, byEtab: {}, results: [], filter: 'alertes', open: {}, search: '' };
+  var S = {
+    tableId: null, cols: {}, data: null, byEtab: {}, results: [],
+    filter: 'alertes', open: {}, search: '',
+    chk: {},   // id -> true : ligne cochée pour écriture
+    man: {},   // id -> {on, F, G, T} : saisie manuelle
+    pick: {},  // id -> {F, G, T} : proposition choisie
+    sort: { key: null, dir: 1 }
+  };
 
   // ---------- Chargement ----------
   async function resolveTableId(name, ids) {
@@ -126,6 +143,7 @@
       if (!key) missing.push(CFG.tcols[k]);
       S.cols[k] = key;
     });
+    Object.keys(CFG.optcols).forEach(function (k) { S.cols[k] = findKey(keys, CFG.optcols[k]); });
     if (missing.length) throw new Error('Colonnes introuvables dans ' + CFG.target + ' : ' + missing.join(', '));
     S.data = t;
 
@@ -164,15 +182,12 @@
     rows.forEach(function (r) { if (r.sexe === '2') F++; else if (r.sexe === '1') G++; });
     return { F: F, G: G, T: rows.length };
   }
-
-  function tokens(s) {
-    return norm(s).split('_').filter(function (x) { return x.length > 1; });
-  }
+  function tokens(s) { return norm(s).split('_').filter(function (x) { return x.length > 1; }); }
   function jaccard(a, b) {
-    var A = {}, B = {}, inter = 0, uni = 0;
+    var A = {}, B = {}, inter = 0;
     a.forEach(function (x) { A[x] = 1; }); b.forEach(function (x) { B[x] = 1; });
     Object.keys(A).forEach(function (x) { if (B[x]) inter++; });
-    uni = Object.keys(A).length + Object.keys(B).length - inter;
+    var uni = Object.keys(A).length + Object.keys(B).length - inter;
     return uni ? inter / uni : 0;
   }
 
@@ -192,8 +207,7 @@
       var j = jaccard(tl, tokens(g.libmef));
       score += Math.round(j * 50);
       if (j > 0) why.push('libellé proche (' + Math.round(j * 100) + '%)');
-      var c = count(g.rows);
-      return { g: g, score: score, why: why, c: c };
+      return { g: g, score: score, why: why, c: count(g.rows) };
     });
     list.sort(function (a, b) { return b.score - a.score; });
     var good = list.filter(function (x) { return x.score > 0; });
@@ -205,138 +219,192 @@
     var res = [];
     for (var i = 0; i < d.id.length; i++) {
       var etab = tr(d[c.etab][i]), lib = tr(d[c.lib][i]), code = tr(d[c.code][i]), mnemo = tr(d[c.mnemo][i]);
+      var libetab = c.libetab ? tr(d[c.libetab][i]) : '';
       var cur = { F: d[c.F][i], G: d[c.G][i], T: d[c.T][i] };
       var rows = S.byEtab[etab] || [];
-      var status = 'none', calc = null, how = '';
+      var status = 'none', calc = null;
       var exact = lib ? rows.filter(function (r) { return r.libmef === lib; }) : [];
       if (exact.length) {
-        status = 'exact'; calc = count(exact); how = 'etab + libellé';
+        status = 'exact'; calc = count(exact);
       } else if (code && mnemo) {
         var fb = rows.filter(function (r) { return r.mef5 === code && r.lib6 === mnemo; });
-        if (fb.length) { status = 'code'; calc = count(fb); how = 'etab + code (5 droite) + mnémonique (6 gauche)'; }
+        if (fb.length) { status = 'code'; calc = count(fb); }
       }
       if (status === 'none' && !isEmpty(cur.T)) status = 'manuel';
-      var r = { id: d.id[i], etab: etab, lib: lib, code: code, mnemo: mnemo, cur: cur, status: status, calc: calc, how: how };
-      if (calc) r.same = (Number(cur.F) === calc.F && Number(cur.G) === calc.G && Number(cur.T) === calc.T && !isEmpty(cur.F) && !isEmpty(cur.G) && !isEmpty(cur.T));
-      res.push(r);
+      res.push({ id: d.id[i], etab: etab, libetab: libetab, lib: lib, code: code, mnemo: mnemo, cur: cur, status: status, calc: calc });
     }
     S.results = res;
     render();
   }
 
-  // ---------- Rendu ----------
-  function stats() {
-    var s = { all: S.results.length, exact: 0, code: 0, none: 0, manuel: 0, aEcrire: 0 };
-    S.results.forEach(function (r) {
-      s[r.status]++;
-      if (r.calc && !r.same) s.aEcrire++;
-    });
-    return s;
+  // ---------- Valeurs à écrire ----------
+  function vals(r) {
+    var m = S.man[r.id];
+    if (m && m.on) {
+      if (m.F === '' && m.G === '' && m.T === '') return null;
+      var f = m.F === '' ? 0 : Number(m.F), g = m.G === '' ? 0 : Number(m.G);
+      var t = m.T === '' ? f + g : Number(m.T);
+      if (isNaN(f) || isNaN(g) || isNaN(t)) return null;
+      return { F: f, G: g, T: t, src: 'manuel' };
+    }
+    var p = S.pick[r.id];
+    if (p) return { F: p.F, G: p.G, T: p.T, src: 'prop' };
+    if (r.calc) return { F: r.calc.F, G: r.calc.G, T: r.calc.T, src: 'auto' };
+    return null;
+  }
+  function changed(r) {
+    var v = vals(r);
+    if (!v) return false;
+    return !(!isEmpty(r.cur.F) && !isEmpty(r.cur.G) && !isEmpty(r.cur.T) &&
+      Number(r.cur.F) === v.F && Number(r.cur.G) === v.G && Number(r.cur.T) === v.T);
+  }
+  function shown(r) {
+    var v = vals(r);
+    return v ? { F: v.F, G: v.G, T: v.T } : { F: r.cur.F, G: r.cur.G, T: r.cur.T };
+  }
+  function checkedRows() {
+    return S.results.filter(function (r) { return S.chk[r.id] && vals(r); });
+  }
+  function updateApply() {
+    var n = checkedRows().length;
+    var b = document.getElementById('btnApply');
+    b.disabled = n === 0;
+    b.textContent = 'Écrire la sélection (' + n + ')';
   }
 
+  // ---------- Filtre / tri ----------
   function matches(r) {
     if (!S.search) return true;
-    var q = norm(S.search);
-    return norm(r.etab + ' ' + r.lib + ' ' + r.code + ' ' + r.mnemo).indexOf(q) >= 0;
+    return norm(r.etab + ' ' + r.libetab + ' ' + r.lib + ' ' + r.code + ' ' + r.mnemo).indexOf(norm(S.search)) >= 0;
   }
-
-  function render() {
-    var s = stats();
-    var chips = [
-      ['alertes', '⚠ Alertes (' + s.none + ')', s.none ? 'bad' : ''],
-      ['exact', 'Correspondance parfaite (' + s.exact + ')', ''],
-      ['code', 'Via code/mnémonique (' + s.code + ')', ''],
-      ['manuel', 'Saisies manuelles (' + s.manuel + ')', ''],
-      ['tous', 'Toutes (' + s.all + ')', '']
-    ];
-    document.getElementById('chips').innerHTML = chips.map(function (c) {
-      return '<span class="chip ' + c[2] + (S.filter === c[0] ? ' active' : '') + '" data-filter="' + c[0] + '">' + c[1] + '</span>';
-    }).join('');
-
-    var btn = document.getElementById('btnApply');
-    btn.disabled = s.aEcrire === 0;
-    btn.textContent = 'Appliquer les correspondances automatiques (' + s.aEcrire + ' à écrire)';
-
-    if (s.none > 0) setMsg(s.none + ' ligne(s) n’ont pas pu être remplies automatiquement : voir l’onglet « Alertes ».', 'err');
-    else setMsg('Toutes les lignes ont une correspondance ou une saisie.', 'okk');
-
+  function filtered() {
     var rows = S.results.filter(function (r) {
       if (!matches(r)) return false;
       if (S.filter === 'alertes') return r.status === 'none';
       if (S.filter === 'tous') return true;
       return r.status === S.filter;
     });
+    var k = S.sort.key, dir = S.sort.dir;
+    if (k) {
+      var num = (k === 'F' || k === 'G' || k === 'T');
+      rows = rows.slice().sort(function (a, b) {
+        var x = num ? shown(a)[k] : a[k], y = num ? shown(b)[k] : b[k];
+        var ex = isEmpty(x), ey = isEmpty(y);
+        if (ex && ey) return 0;
+        if (ex) return 1;      // vides toujours à la fin
+        if (ey) return -1;
+        var c = num ? (Number(x) - Number(y)) : String(x).localeCompare(String(y), 'fr', { numeric: true, sensitivity: 'base' });
+        return c * dir;
+      });
+    }
+    return rows;
+  }
 
-    var html = '<table><thead><tr><th>Statut</th><th>Établissement</th><th>Formation</th><th>Code / Mnémo</th>' +
-      '<th class="num">F</th><th class="num">G</th><th class="num">Total</th><th></th></tr></thead><tbody>';
-    var MAX = 300;
-    rows.slice(0, MAX).forEach(function (r) {
-      var tag = { exact: ['t-exact', 'Parfaite'], code: ['t-code', 'Code/mnémo'], none: ['t-none', 'Non remplie'], manuel: ['t-manuel', 'Manuel'] }[r.status];
-      var show = r.calc || r.cur;
-      var diff = r.calc && !r.same;
-      html += '<tr class="' + (r.status === 'none' ? 'alert' : '') + '">' +
-        '<td><span class="tag ' + tag[0] + '">' + tag[1] + '</span></td>' +
-        '<td>' + esc(r.etab) + '</td><td>' + esc(r.lib) + '</td>' +
-        '<td>' + esc(r.code) + ' / ' + esc(r.mnemo) + '</td>' +
-        '<td class="num ' + (diff ? 'diff' : '') + '">' + esc(show.F == null ? '' : show.F) + '</td>' +
-        '<td class="num ' + (diff ? 'diff' : '') + '">' + esc(show.G == null ? '' : show.G) + '</td>' +
-        '<td class="num ' + (diff ? 'diff' : '') + '">' + esc(show.T == null ? '' : show.T) + '</td>' +
-        '<td>' + (r.status === 'none' || r.status === 'manuel' ? '<button data-open="' + r.id + '">' + (S.open[r.id] ? 'Fermer' : 'Traiter') + '</button>' : (diff ? '<span class="muted">à écrire</span>' : '')) + '</td></tr>';
-      if (S.open[r.id]) html += '<tr><td colspan="8">' + detail(r) + '</td></tr>';
+  // ---------- Rendu ----------
+  function render() {
+    var s = { all: S.results.length, exact: 0, code: 0, none: 0, manuel: 0 };
+    S.results.forEach(function (r) { s[r.status]++; });
+    var chips = [
+      ['alertes', '⚠ Alertes (' + s.none + ')', s.none ? 'bad' : ''],
+      ['exact', 'Correspondance parfaite (' + s.exact + ')', ''],
+      ['code', 'Via code/mnémonique (' + s.code + ')', ''],
+      ['manuel', 'Saisies existantes (' + s.manuel + ')', ''],
+      ['tous', 'Toutes (' + s.all + ')', '']
+    ];
+    document.getElementById('chips').innerHTML = chips.map(function (c) {
+      return '<span class="chip ' + c[2] + (S.filter === c[0] ? ' active' : '') + '" data-filter="' + c[0] + '">' + c[1] + '</span>';
+    }).join('');
+
+    if (s.none > 0) setMsg(s.none + ' ligne(s) n’ont pas pu être remplies automatiquement : voir l’onglet « Alertes ».', 'err');
+    else setMsg('Toutes les lignes ont une correspondance ou une saisie.', 'okk');
+
+    var rows = filtered();
+    var sel = rows.filter(function (r) { return vals(r); });
+    var allChecked = sel.length > 0 && sel.every(function (r) { return S.chk[r.id]; });
+
+    function th(key, label, cls) {
+      var on = S.sort.key === key;
+      return '<th class="sortable ' + (cls || '') + (on ? ' sorted' : '') + '" data-sort="' + key + '">' + label +
+        (on ? (S.sort.dir === 1 ? ' ▲' : ' ▼') : ' ↕') + '</th>';
+    }
+    var html = '<table><thead><tr>' +
+      '<th class="c" title="Tout sélectionner / désélectionner (lignes affichées ayant des valeurs)"><input type="checkbox" data-chkall="1"' + (allChecked ? ' checked' : '') + '></th>' +
+      '<th>Statut</th>' +
+      th('etab', 'Établissement') + th('libetab', 'Libellé établissement') + th('lib', 'Formation') +
+      th('code', 'Code') + th('mnemo', 'Mnémonique') +
+      th('F', 'F', 'num') + th('G', 'G', 'num') + th('T', 'Total', 'num') +
+      '<th class="c">À modifier manuellement</th><th></th></tr></thead><tbody>';
+
+    rows.slice(0, MAX_ROWS).forEach(function (r) {
+      var v = vals(r);
+      var m = S.man[r.id], manual = !!(m && m.on);
+      var tag = { exact: ['t-exact', 'Parfaite'], code: ['t-code', 'Code/mnémo'], none: ['t-none', 'Non remplie'], manuel: ['t-manuel', 'Déjà saisie'] }[r.status];
+      var extra = '';
+      if (manual) extra = ' <span class="tag t-manuel">Manuel</span>';
+      else if (S.pick[r.id]) extra = ' <span class="tag t-prop">Proposition</span>';
+      var sh = shown(r), diff = v && changed(r);
+      function cell(k) {
+        if (manual) return '<input type="number" min="0" data-mf="' + k + '" data-id="' + r.id + '" value="' + esc(m[k]) + '"' + (k === 'T' ? ' placeholder="F+G"' : '') + '>';
+        return esc(isEmpty(sh[k]) ? '' : sh[k]);
+      }
+      html += '<tr class="' + (r.status === 'none' ? 'alert ' : '') + (S.chk[r.id] && v ? 'checked' : '') + '">' +
+        '<td class="c"><input type="checkbox" data-chk="' + r.id + '"' + (S.chk[r.id] && v ? ' checked' : '') + (v ? '' : ' disabled title="Aucune valeur à écrire : choisir une proposition ou saisir manuellement"') + '></td>' +
+        '<td><span class="tag ' + tag[0] + '">' + tag[1] + '</span>' + extra + '</td>' +
+        '<td>' + esc(r.etab) + '</td><td>' + esc(r.libetab) + '</td><td>' + esc(r.lib) + '</td>' +
+        '<td>' + esc(r.code) + '</td><td>' + esc(r.mnemo) + '</td>' +
+        '<td class="num ' + (diff && !manual ? 'diff' : '') + '">' + cell('F') + '</td>' +
+        '<td class="num ' + (diff && !manual ? 'diff' : '') + '">' + cell('G') + '</td>' +
+        '<td class="num ' + (diff && !manual ? 'diff' : '') + '">' + cell('T') + '</td>' +
+        '<td class="c"><input type="checkbox" data-man="' + r.id + '"' + (manual ? ' checked' : '') + '></td>' +
+        '<td><button class="small" data-open="' + r.id + '">' + (S.open[r.id] ? 'Fermer' : 'Propositions') + '</button></td></tr>';
+      if (S.open[r.id]) html += '<tr><td colspan="12">' + detail(r) + '</td></tr>';
     });
     html += '</tbody></table>';
-    if (rows.length > MAX) html += '<p class="muted">' + MAX + ' premières lignes affichées sur ' + rows.length + ' – utilisez le filtre.</p>';
+    if (rows.length > MAX_ROWS) html += '<p class="muted">' + MAX_ROWS + ' premières lignes affichées sur ' + rows.length + ' – utilisez le filtre. La sélection globale porte sur toutes les lignes filtrées.</p>';
     if (!rows.length) html = '<p class="muted">Aucune ligne dans cette vue.</p>';
     document.getElementById('out').innerHTML = html;
+    updateApply();
   }
 
   function detail(r) {
     var p = proposals(r.etab, r.lib, r.code, r.mnemo);
-    var h = '<div class="detail"><h4>' + esc(r.etab) + ' — ' + esc(r.lib) + '</h4>';
+    var h = '<div class="detail"><h4>' + esc(r.etab) + (r.libetab ? ' · ' + esc(r.libetab) : '') + ' — ' + esc(r.lib) + '</h4>';
     if (!p.hasEtab) {
-      h += '<p class="muted">Aucune ligne pour cet établissement (« ' + esc(r.etab) + ' ») dans les tables 1ère et 2nde : vérifier l’identifiant ou saisir manuellement.</p>';
+      h += '<p class="muted">Aucune ligne pour cet établissement (« ' + esc(r.etab) + ' ») dans les tables 1ère et 2nde : vérifier l’identifiant ou cocher « À modifier manuellement ».</p>';
     } else {
       h += '<p class="muted">' + (p.relevant ? 'Propositions trouvées pour cet établissement :' : 'Aucune formation proche ; formations présentes pour cet établissement :') + '</p>';
-      p.list.forEach(function (x, idx) {
+      p.list.forEach(function (x) {
         h += '<div class="prop"><div class="l"><b>' + esc(x.g.libmef) + '</b> <span class="muted">(' + esc(x.g.niveau) + ')</span>' +
           '<div class="s">code ' + esc(x.g.mef5) + ' · mnémo ' + esc(x.g.lib6) + (x.why.length ? ' · ' + esc(x.why.join(', ')) : '') + '</div></div>' +
           '<div>F ' + x.c.F + ' · G ' + x.c.G + ' · Total ' + x.c.T + '</div>' +
-          '<button data-prop="' + r.id + '" data-f="' + x.c.F + '" data-g="' + x.c.G + '" data-t="' + x.c.T + '">Appliquer</button></div>';
+          '<button class="small" data-prop="' + r.id + '" data-f="' + x.c.F + '" data-g="' + x.c.G + '" data-t="' + x.c.T + '">Choisir</button></div>';
       });
+      h += '<p class="muted">« Choisir » place les valeurs dans la ligne et la coche ; elles ne sont écrites dans la table qu’avec « Écrire la sélection ».</p>';
     }
-    var cf = isEmpty(r.cur.F) ? '' : r.cur.F, cg = isEmpty(r.cur.G) ? '' : r.cur.G, ct = isEmpty(r.cur.T) ? '' : r.cur.T;
-    h += '<div class="manual"><b>Saisie libre :</b> F <input type="number" min="0" id="mF' + r.id + '" value="' + esc(cf) + '"> ' +
-      'G <input type="number" min="0" id="mG' + r.id + '" value="' + esc(cg) + '"> ' +
-      'Total <input type="number" min="0" id="mT' + r.id + '" value="' + esc(ct) + '" placeholder="F+G"> ' +
-      '<button data-manual="' + r.id + '" class="primary">Enregistrer</button></div></div>';
-    return h;
+    return h + '</div>';
   }
 
   // ---------- Écriture ----------
-  async function writeRow(id, F, G, T) {
-    var vals = {};
-    vals[S.cols.F] = F; vals[S.cols.G] = G; vals[S.cols.T] = T;
-    await grist.docApi.applyUserActions([['UpdateRecord', S.tableId, id, vals]]);
-  }
-
-  async function applyAuto() {
-    var todo = S.results.filter(function (r) { return r.calc && !r.same; });
-    if (!todo.length) return;
+  async function writeSelection() {
+    var rows = checkedRows();
+    if (!rows.length) return;
     var btn = document.getElementById('btnApply');
     btn.disabled = true;
     try {
       var CH = 200;
-      for (var i = 0; i < todo.length; i += CH) {
-        var part = todo.slice(i, i + CH);
-        var vals = {};
-        vals[S.cols.F] = part.map(function (r) { return r.calc.F; });
-        vals[S.cols.G] = part.map(function (r) { return r.calc.G; });
-        vals[S.cols.T] = part.map(function (r) { return r.calc.T; });
-        await grist.docApi.applyUserActions([['BulkUpdateRecord', S.tableId, part.map(function (r) { return r.id; }), vals]]);
-        setMsg('Écriture… ' + Math.min(i + CH, todo.length) + ' / ' + todo.length, 'info');
+      for (var i = 0; i < rows.length; i += CH) {
+        var part = rows.slice(i, i + CH);
+        var vs = part.map(vals);
+        var data = {};
+        data[S.cols.F] = vs.map(function (v) { return v.F; });
+        data[S.cols.G] = vs.map(function (v) { return v.G; });
+        data[S.cols.T] = vs.map(function (v) { return v.T; });
+        await grist.docApi.applyUserActions([['BulkUpdateRecord', S.tableId, part.map(function (r) { return r.id; }), data]]);
+        setMsg('Écriture… ' + Math.min(i + CH, rows.length) + ' / ' + rows.length, 'info');
       }
+      rows.forEach(function (r) { delete S.chk[r.id]; delete S.man[r.id]; delete S.pick[r.id]; });
       await loadAll();
-      setMsg(todo.length + ' ligne(s) mises à jour.', 'okk');
+      setMsg(rows.length + ' ligne(s) écrites dans ' + CFG.target + '.', 'okk');
     } catch (e) { setMsg('Erreur : ' + e.message, 'err'); render(); }
   }
 
@@ -344,30 +412,72 @@
   document.getElementById('btnReload').addEventListener('click', function () {
     loadAll().catch(function (e) { setMsg('Erreur : ' + e.message, 'err'); });
   });
-  document.getElementById('btnApply').addEventListener('click', applyAuto);
+  document.getElementById('btnApply').addEventListener('click', writeSelection);
   document.getElementById('search').addEventListener('input', function (e) { S.search = e.target.value; render(); });
 
-  document.addEventListener('click', async function (e) {
+  function byId(id) { return S.results.filter(function (r) { return String(r.id) === String(id); })[0]; }
+
+  document.addEventListener('click', function (e) {
     var t = e.target;
-    try {
-      if (t.dataset.filter) { S.filter = t.dataset.filter; render(); }
-      else if (t.dataset.open) { var id = t.dataset.open; S.open[id] = !S.open[id]; render(); }
-      else if (t.dataset.prop) {
-        await writeRow(Number(t.dataset.prop), Number(t.dataset.f), Number(t.dataset.g), Number(t.dataset.t));
-        S.open[t.dataset.prop] = false;
-        await loadAll();
-        setMsg('Proposition appliquée.', 'okk');
-      } else if (t.dataset.manual) {
-        var rid = t.dataset.manual;
-        var F = document.getElementById('mF' + rid).value, G = document.getElementById('mG' + rid).value, T = document.getElementById('mT' + rid).value;
-        if (F === '' && G === '' && T === '') { setMsg('Saisissez au moins une valeur.', 'err'); return; }
-        F = F === '' ? 0 : Number(F); G = G === '' ? 0 : Number(G); T = T === '' ? F + G : Number(T);
-        await writeRow(Number(rid), F, G, T);
-        S.open[rid] = false;
-        await loadAll();
-        setMsg('Saisie enregistrée.', 'okk');
+    var h = t.closest ? t.closest('[data-sort]') : null;
+    if (h) {
+      var k = h.dataset.sort;
+      if (S.sort.key === k) S.sort.dir = -S.sort.dir; else { S.sort.key = k; S.sort.dir = 1; }
+      render(); return;
+    }
+    if (t.dataset.filter) { S.filter = t.dataset.filter; render(); }
+    else if (t.dataset.open) { S.open[t.dataset.open] = !S.open[t.dataset.open]; render(); }
+    else if (t.dataset.prop) {
+      var id = t.dataset.prop;
+      S.pick[id] = { F: Number(t.dataset.f), G: Number(t.dataset.g), T: Number(t.dataset.t) };
+      if (S.man[id]) S.man[id].on = false;
+      S.chk[id] = true;
+      S.open[id] = false;
+      render();
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.dataset.chkall) {
+      var rows = filtered().filter(function (r) { return vals(r); });
+      var on = t.checked;
+      rows.forEach(function (r) { if (on) S.chk[r.id] = true; else delete S.chk[r.id]; });
+      render();
+    } else if (t.dataset.chk) {
+      if (t.checked) S.chk[t.dataset.chk] = true; else delete S.chk[t.dataset.chk];
+      var tr_ = t.closest('tr'); if (tr_) tr_.classList.toggle('checked', t.checked);
+      updateApply();
+    } else if (t.dataset.man) {
+      var r = byId(t.dataset.man);
+      if (!r) return;
+      if (t.checked) {
+        var p = S.pick[r.id], base = p ? p : (r.calc ? r.calc : r.cur);
+        function s(v) { return isEmpty(v) ? '' : String(v); }
+        S.man[r.id] = { on: true, F: s(base.F), G: s(base.G), T: s(base.T) };
+        S.chk[r.id] = true;
+      } else if (S.man[r.id]) {
+        S.man[r.id].on = false;
       }
-    } catch (err) { setMsg('Erreur : ' + err.message, 'err'); }
+      render();
+    }
+  });
+
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (t.dataset.mf && S.man[t.dataset.id]) {
+      S.man[t.dataset.id][t.dataset.mf] = t.value;
+      var r = byId(t.dataset.id);
+      // active / désactive la case d'écriture sans re-rendre (pour garder le focus)
+      var cb = document.querySelector('input[data-chk="' + t.dataset.id + '"]');
+      if (cb && r) {
+        var ok = !!vals(r);
+        cb.disabled = !ok;
+        if (!ok) { cb.checked = false; delete S.chk[r.id]; }
+        else if (!S.chk[r.id]) { S.chk[r.id] = true; cb.checked = true; }
+      }
+      updateApply();
+    }
   });
 
   // ---------- Démarrage ----------
