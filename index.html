@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brochure – Remplissage des présents (fin T1)</title>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<style>
+  :root { --bg:#fff; --fg:#1f2933; --muted:#667085; --line:#e4e7ec; --accent:#2563eb; --ok:#15803d; --warn:#b45309; --bad:#b91c1c; --soft:#f6f8fa; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 13px; color: var(--fg); background: var(--bg); margin: 0; padding: 10px; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
+  button { font: inherit; padding: 6px 12px; border: 1px solid var(--line); background: var(--soft); border-radius: 6px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
+  .chip { padding: 3px 10px; border-radius: 999px; border:1px solid var(--line); background: var(--soft); cursor:pointer; user-select:none; }
+  .chip.active { background: var(--accent); color:#fff; border-color: var(--accent); }
+  .chip.bad { border-color: var(--bad); color: var(--bad); }
+  .chip.bad.active { background: var(--bad); color:#fff; }
+  #msg { margin: 6px 0; padding: 6px 10px; border-radius: 6px; display:none; }
+  #msg.info { display:block; background:#eff6ff; color:#1e40af; }
+  #msg.err { display:block; background:#fef2f2; color:var(--bad); }
+  #msg.okk { display:block; background:#f0fdf4; color:var(--ok); }
+  input[type=text], input[type=search], input[type=number] { font: inherit; padding: 4px 8px; border:1px solid var(--line); border-radius:6px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align:left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { position: sticky; top: 0; background: #fff; font-size: 12px; color: var(--muted); z-index: 1; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  .tag { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px; white-space:nowrap; }
+  .t-exact { background:#dcfce7; color:var(--ok); }
+  .t-code { background:#fef3c7; color:var(--warn); }
+  .t-none { background:#fee2e2; color:var(--bad); }
+  .t-manuel { background:#e0e7ff; color:#3730a3; }
+  tr.alert > td { background:#fffafa; }
+  .detail { background: var(--soft); border:1px solid var(--line); border-radius:8px; padding:8px; margin:4px 0 8px; }
+  .detail h4 { margin: 0 0 6px; font-size: 12px; }
+  .prop { display:flex; gap:8px; align-items:center; padding:4px 0; border-bottom:1px dashed var(--line); }
+  .prop:last-child { border-bottom:0; }
+  .prop .l { flex:1; }
+  .prop .s { color: var(--muted); font-size: 11px; }
+  .manual { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; }
+  .manual input { width: 70px; }
+  .muted { color: var(--muted); }
+  .diff { color: var(--warn); font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Brochure – Nb présents fin T1 (F / G / Total)</h1>
+
+<div class="bar">
+  <button id="btnReload">↻ Recharger / Analyser</button>
+  <button id="btnApply" class="primary" disabled>Appliquer les correspondances automatiques</button>
+  <input type="search" id="search" placeholder="Filtrer (établissement, formation…)" size="32">
+</div>
+<div id="msg"></div>
+<div class="chips" id="chips"></div>
+<div id="out"></div>
+
+<script>
+(function () {
+  // ---------- Paramètres (noms de tables / colonnes, adaptables ici) ----------
+  var CFG = {
+    target: 'BROCHURE-TABLE-FIGEE-FIN-T1',
+    sources: [
+      { name: 'BROCHURE-CONSTAT-DE-RENTREE-1ERE', niveau: '1ère' },
+      { name: 'BROCHURE-CONSTAT-DE-RENTREE-2NDE', niveau: '2nde' }
+    ],
+    tcols: {
+      etab: 'Identifiant établissement OF',
+      lib: 'Libellé formation OF',
+      code: 'code métier formation OF',
+      mnemo: 'mnémonique formation OF',
+      F: 'Nb présents F',
+      G: 'Nb présents G',
+      T: 'Nb présents Total'
+    },
+    scols: { etab: 'etab', libmef: 'libmef', mefst11u: 'mefst11u', libmefu: 'libmefu', sexe: 'Sexe' }
+  };
+
+  // ---------- Utilitaires ----------
+  function norm(s) {
+    return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function tr(v) { return v == null ? '' : String(v).trim(); }
+  function isEmpty(v) { return v === null || v === undefined || v === ''; }
+  function findKey(keys, wanted) {
+    var w = norm(wanted);
+    for (var i = 0; i < keys.length; i++) if (norm(keys[i]) === w) return keys[i];
+    return null;
+  }
+  function setMsg(text, kind) {
+    var m = document.getElementById('msg');
+    if (!text) { m.className = ''; m.textContent = ''; return; }
+    m.className = kind || 'info'; m.textContent = text;
+  }
+
+  // ---------- État ----------
+  var S = { tableId: null, cols: {}, data: null, byEtab: {}, results: [], filter: 'alertes', open: {}, search: '' };
+
+  // ---------- Chargement ----------
+  async function resolveTableId(name, ids) {
+    var w = norm(name);
+    for (var i = 0; i < ids.length; i++) if (norm(ids[i]) === w) return ids[i];
+    throw new Error('Table introuvable : ' + name);
+  }
+
+  async function loadAll() {
+    setMsg('Chargement des tables…', 'info');
+    var ids = await grist.docApi.listTables();
+    S.tableId = await resolveTableId(CFG.target, ids);
+    var t = await grist.docApi.fetchTable(S.tableId);
+    var keys = Object.keys(t);
+    S.cols = {};
+    var missing = [];
+    Object.keys(CFG.tcols).forEach(function (k) {
+      var key = findKey(keys, CFG.tcols[k]);
+      if (!key) missing.push(CFG.tcols[k]);
+      S.cols[k] = key;
+    });
+    if (missing.length) throw new Error('Colonnes introuvables dans ' + CFG.target + ' : ' + missing.join(', '));
+    S.data = t;
+
+    S.byEtab = {};
+    for (var s = 0; s < CFG.sources.length; s++) {
+      var sid = await resolveTableId(CFG.sources[s].name, ids);
+      var st = await grist.docApi.fetchTable(sid);
+      var sk = Object.keys(st);
+      var c = {}, miss = [];
+      Object.keys(CFG.scols).forEach(function (k) {
+        c[k] = findKey(sk, CFG.scols[k]);
+        if (!c[k]) miss.push(CFG.scols[k]);
+      });
+      if (miss.length) throw new Error('Colonnes introuvables dans ' + CFG.sources[s].name + ' : ' + miss.join(', '));
+      var n = st.id.length;
+      for (var i = 0; i < n; i++) {
+        var etab = tr(st[c.etab][i]);
+        var mef = tr(st[c.mefst11u][i]);
+        var lu = tr(st[c.libmefu][i]);
+        var row = {
+          niveau: CFG.sources[s].niveau,
+          libmef: tr(st[c.libmef][i]),
+          mef5: mef.slice(-5),
+          lib6: lu.slice(0, 6),
+          sexe: tr(st[c.sexe][i])
+        };
+        (S.byEtab[etab] = S.byEtab[etab] || []).push(row);
+      }
+    }
+    analyse();
+  }
+
+  // ---------- Analyse ----------
+  function count(rows) {
+    var F = 0, G = 0;
+    rows.forEach(function (r) { if (r.sexe === '2') F++; else if (r.sexe === '1') G++; });
+    return { F: F, G: G, T: rows.length };
+  }
+
+  function tokens(s) {
+    return norm(s).split('_').filter(function (x) { return x.length > 1; });
+  }
+  function jaccard(a, b) {
+    var A = {}, B = {}, inter = 0, uni = 0;
+    a.forEach(function (x) { A[x] = 1; }); b.forEach(function (x) { B[x] = 1; });
+    Object.keys(A).forEach(function (x) { if (B[x]) inter++; });
+    uni = Object.keys(A).length + Object.keys(B).length - inter;
+    return uni ? inter / uni : 0;
+  }
+
+  function proposals(etab, lib, code, mnemo) {
+    var rows = S.byEtab[etab] || [];
+    var groups = {};
+    rows.forEach(function (r) {
+      var k = r.niveau + '||' + r.libmef + '||' + r.mef5 + '||' + r.lib6;
+      (groups[k] = groups[k] || { niveau: r.niveau, libmef: r.libmef, mef5: r.mef5, lib6: r.lib6, rows: [] }).rows.push(r);
+    });
+    var tl = tokens(lib);
+    var list = Object.keys(groups).map(function (k) {
+      var g = groups[k];
+      var score = 0, why = [];
+      if (code && g.mef5 === code) { score += 100; why.push('code = ' + g.mef5); }
+      if (mnemo && g.lib6 === mnemo) { score += 60; why.push('mnémonique = ' + g.lib6); }
+      var j = jaccard(tl, tokens(g.libmef));
+      score += Math.round(j * 50);
+      if (j > 0) why.push('libellé proche (' + Math.round(j * 100) + '%)');
+      var c = count(g.rows);
+      return { g: g, score: score, why: why, c: c };
+    });
+    list.sort(function (a, b) { return b.score - a.score; });
+    var good = list.filter(function (x) { return x.score > 0; });
+    return { list: (good.length ? good : list).slice(0, 6), hasEtab: rows.length > 0, relevant: good.length > 0 };
+  }
+
+  function analyse() {
+    var d = S.data, c = S.cols;
+    var res = [];
+    for (var i = 0; i < d.id.length; i++) {
+      var etab = tr(d[c.etab][i]), lib = tr(d[c.lib][i]), code = tr(d[c.code][i]), mnemo = tr(d[c.mnemo][i]);
+      var cur = { F: d[c.F][i], G: d[c.G][i], T: d[c.T][i] };
+      var rows = S.byEtab[etab] || [];
+      var status = 'none', calc = null, how = '';
+      var exact = lib ? rows.filter(function (r) { return r.libmef === lib; }) : [];
+      if (exact.length) {
+        status = 'exact'; calc = count(exact); how = 'etab + libellé';
+      } else if (code && mnemo) {
+        var fb = rows.filter(function (r) { return r.mef5 === code && r.lib6 === mnemo; });
+        if (fb.length) { status = 'code'; calc = count(fb); how = 'etab + code (5 droite) + mnémonique (6 gauche)'; }
+      }
+      if (status === 'none' && !isEmpty(cur.T)) status = 'manuel';
+      var r = { id: d.id[i], etab: etab, lib: lib, code: code, mnemo: mnemo, cur: cur, status: status, calc: calc, how: how };
+      if (calc) r.same = (Number(cur.F) === calc.F && Number(cur.G) === calc.G && Number(cur.T) === calc.T && !isEmpty(cur.F) && !isEmpty(cur.G) && !isEmpty(cur.T));
+      res.push(r);
+    }
+    S.results = res;
+    render();
+  }
+
+  // ---------- Rendu ----------
+  function stats() {
+    var s = { all: S.results.length, exact: 0, code: 0, none: 0, manuel: 0, aEcrire: 0 };
+    S.results.forEach(function (r) {
+      s[r.status]++;
+      if (r.calc && !r.same) s.aEcrire++;
+    });
+    return s;
+  }
+
+  function matches(r) {
+    if (!S.search) return true;
+    var q = norm(S.search);
+    return norm(r.etab + ' ' + r.lib + ' ' + r.code + ' ' + r.mnemo).indexOf(q) >= 0;
+  }
+
+  function render() {
+    var s = stats();
+    var chips = [
+      ['alertes', '⚠ Alertes (' + s.none + ')', s.none ? 'bad' : ''],
+      ['exact', 'Correspondance parfaite (' + s.exact + ')', ''],
+      ['code', 'Via code/mnémonique (' + s.code + ')', ''],
+      ['manuel', 'Saisies manuelles (' + s.manuel + ')', ''],
+      ['tous', 'Toutes (' + s.all + ')', '']
+    ];
+    document.getElementById('chips').innerHTML = chips.map(function (c) {
+      return '<span class="chip ' + c[2] + (S.filter === c[0] ? ' active' : '') + '" data-filter="' + c[0] + '">' + c[1] + '</span>';
+    }).join('');
+
+    var btn = document.getElementById('btnApply');
+    btn.disabled = s.aEcrire === 0;
+    btn.textContent = 'Appliquer les correspondances automatiques (' + s.aEcrire + ' à écrire)';
+
+    if (s.none > 0) setMsg(s.none + ' ligne(s) n’ont pas pu être remplies automatiquement : voir l’onglet « Alertes ».', 'err');
+    else setMsg('Toutes les lignes ont une correspondance ou une saisie.', 'okk');
+
+    var rows = S.results.filter(function (r) {
+      if (!matches(r)) return false;
+      if (S.filter === 'alertes') return r.status === 'none';
+      if (S.filter === 'tous') return true;
+      return r.status === S.filter;
+    });
+
+    var html = '<table><thead><tr><th>Statut</th><th>Établissement</th><th>Formation</th><th>Code / Mnémo</th>' +
+      '<th class="num">F</th><th class="num">G</th><th class="num">Total</th><th></th></tr></thead><tbody>';
+    var MAX = 300;
+    rows.slice(0, MAX).forEach(function (r) {
+      var tag = { exact: ['t-exact', 'Parfaite'], code: ['t-code', 'Code/mnémo'], none: ['t-none', 'Non remplie'], manuel: ['t-manuel', 'Manuel'] }[r.status];
+      var show = r.calc || r.cur;
+      var diff = r.calc && !r.same;
+      html += '<tr class="' + (r.status === 'none' ? 'alert' : '') + '">' +
+        '<td><span class="tag ' + tag[0] + '">' + tag[1] + '</span></td>' +
+        '<td>' + esc(r.etab) + '</td><td>' + esc(r.lib) + '</td>' +
+        '<td>' + esc(r.code) + ' / ' + esc(r.mnemo) + '</td>' +
+        '<td class="num ' + (diff ? 'diff' : '') + '">' + esc(show.F == null ? '' : show.F) + '</td>' +
+        '<td class="num ' + (diff ? 'diff' : '') + '">' + esc(show.G == null ? '' : show.G) + '</td>' +
+        '<td class="num ' + (diff ? 'diff' : '') + '">' + esc(show.T == null ? '' : show.T) + '</td>' +
+        '<td>' + (r.status === 'none' || r.status === 'manuel' ? '<button data-open="' + r.id + '">' + (S.open[r.id] ? 'Fermer' : 'Traiter') + '</button>' : (diff ? '<span class="muted">à écrire</span>' : '')) + '</td></tr>';
+      if (S.open[r.id]) html += '<tr><td colspan="8">' + detail(r) + '</td></tr>';
+    });
+    html += '</tbody></table>';
+    if (rows.length > MAX) html += '<p class="muted">' + MAX + ' premières lignes affichées sur ' + rows.length + ' – utilisez le filtre.</p>';
+    if (!rows.length) html = '<p class="muted">Aucune ligne dans cette vue.</p>';
+    document.getElementById('out').innerHTML = html;
+  }
+
+  function detail(r) {
+    var p = proposals(r.etab, r.lib, r.code, r.mnemo);
+    var h = '<div class="detail"><h4>' + esc(r.etab) + ' — ' + esc(r.lib) + '</h4>';
+    if (!p.hasEtab) {
+      h += '<p class="muted">Aucune ligne pour cet établissement (« ' + esc(r.etab) + ' ») dans les tables 1ère et 2nde : vérifier l’identifiant ou saisir manuellement.</p>';
+    } else {
+      h += '<p class="muted">' + (p.relevant ? 'Propositions trouvées pour cet établissement :' : 'Aucune formation proche ; formations présentes pour cet établissement :') + '</p>';
+      p.list.forEach(function (x, idx) {
+        h += '<div class="prop"><div class="l"><b>' + esc(x.g.libmef) + '</b> <span class="muted">(' + esc(x.g.niveau) + ')</span>' +
+          '<div class="s">code ' + esc(x.g.mef5) + ' · mnémo ' + esc(x.g.lib6) + (x.why.length ? ' · ' + esc(x.why.join(', ')) : '') + '</div></div>' +
+          '<div>F ' + x.c.F + ' · G ' + x.c.G + ' · Total ' + x.c.T + '</div>' +
+          '<button data-prop="' + r.id + '" data-f="' + x.c.F + '" data-g="' + x.c.G + '" data-t="' + x.c.T + '">Appliquer</button></div>';
+      });
+    }
+    var cf = isEmpty(r.cur.F) ? '' : r.cur.F, cg = isEmpty(r.cur.G) ? '' : r.cur.G, ct = isEmpty(r.cur.T) ? '' : r.cur.T;
+    h += '<div class="manual"><b>Saisie libre :</b> F <input type="number" min="0" id="mF' + r.id + '" value="' + esc(cf) + '"> ' +
+      'G <input type="number" min="0" id="mG' + r.id + '" value="' + esc(cg) + '"> ' +
+      'Total <input type="number" min="0" id="mT' + r.id + '" value="' + esc(ct) + '" placeholder="F+G"> ' +
+      '<button data-manual="' + r.id + '" class="primary">Enregistrer</button></div></div>';
+    return h;
+  }
+
+  // ---------- Écriture ----------
+  async function writeRow(id, F, G, T) {
+    var vals = {};
+    vals[S.cols.F] = F; vals[S.cols.G] = G; vals[S.cols.T] = T;
+    await grist.docApi.applyUserActions([['UpdateRecord', S.tableId, id, vals]]);
+  }
+
+  async function applyAuto() {
+    var todo = S.results.filter(function (r) { return r.calc && !r.same; });
+    if (!todo.length) return;
+    var btn = document.getElementById('btnApply');
+    btn.disabled = true;
+    try {
+      var CH = 200;
+      for (var i = 0; i < todo.length; i += CH) {
+        var part = todo.slice(i, i + CH);
+        var vals = {};
+        vals[S.cols.F] = part.map(function (r) { return r.calc.F; });
+        vals[S.cols.G] = part.map(function (r) { return r.calc.G; });
+        vals[S.cols.T] = part.map(function (r) { return r.calc.T; });
+        await grist.docApi.applyUserActions([['BulkUpdateRecord', S.tableId, part.map(function (r) { return r.id; }), vals]]);
+        setMsg('Écriture… ' + Math.min(i + CH, todo.length) + ' / ' + todo.length, 'info');
+      }
+      await loadAll();
+      setMsg(todo.length + ' ligne(s) mises à jour.', 'okk');
+    } catch (e) { setMsg('Erreur : ' + e.message, 'err'); render(); }
+  }
+
+  // ---------- Événements ----------
+  document.getElementById('btnReload').addEventListener('click', function () {
+    loadAll().catch(function (e) { setMsg('Erreur : ' + e.message, 'err'); });
+  });
+  document.getElementById('btnApply').addEventListener('click', applyAuto);
+  document.getElementById('search').addEventListener('input', function (e) { S.search = e.target.value; render(); });
+
+  document.addEventListener('click', async function (e) {
+    var t = e.target;
+    try {
+      if (t.dataset.filter) { S.filter = t.dataset.filter; render(); }
+      else if (t.dataset.open) { var id = t.dataset.open; S.open[id] = !S.open[id]; render(); }
+      else if (t.dataset.prop) {
+        await writeRow(Number(t.dataset.prop), Number(t.dataset.f), Number(t.dataset.g), Number(t.dataset.t));
+        S.open[t.dataset.prop] = false;
+        await loadAll();
+        setMsg('Proposition appliquée.', 'okk');
+      } else if (t.dataset.manual) {
+        var rid = t.dataset.manual;
+        var F = document.getElementById('mF' + rid).value, G = document.getElementById('mG' + rid).value, T = document.getElementById('mT' + rid).value;
+        if (F === '' && G === '' && T === '') { setMsg('Saisissez au moins une valeur.', 'err'); return; }
+        F = F === '' ? 0 : Number(F); G = G === '' ? 0 : Number(G); T = T === '' ? F + G : Number(T);
+        await writeRow(Number(rid), F, G, T);
+        S.open[rid] = false;
+        await loadAll();
+        setMsg('Saisie enregistrée.', 'okk');
+      }
+    } catch (err) { setMsg('Erreur : ' + err.message, 'err'); }
+  });
+
+  // ---------- Démarrage ----------
+  grist.ready({ requiredAccess: 'full' });
+  loadAll().catch(function (e) { setMsg('Erreur : ' + e.message, 'err'); });
+})();
+</script>
+</body>
+</html>
