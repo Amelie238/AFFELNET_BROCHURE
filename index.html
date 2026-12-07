@@ -42,6 +42,7 @@
   .t-code { background:#fef3c7; color:var(--warn); }
   .t-none { background:#fee2e2; color:var(--bad); }
   .t-manuel { background:#e0e7ff; color:#3730a3; }
+  .t-verif { background:#ffedd5; color:#c2410c; }
   .t-prop { background:#cffafe; color:#0e7490; }
   tr.alert > td { background:#fffafa; }
   tr.checked > td { background:#f0f7ff; }
@@ -238,11 +239,11 @@
       var exact = lib ? rows.filter(function (r) { return r.libmef === lib; }) : [];
       if (exact.length) {
         status = 'exact'; calc = count(exact);
+        if (mnemo && rows.some(function (x) { return x.libmef !== lib && x.lib6 === mnemo; })) status = 'verif';
       } else if (code && mnemo) {
         var fb = rows.filter(function (r) { return r.mef5 === code && r.lib6 === mnemo; });
         if (fb.length) { status = 'code'; calc = count(fb); }
       }
-      if (status === 'none' && !isEmpty(cur.T)) status = 'manuel';
       res.push({ id: d.id[i], etab: etab, libetab: libetab, lib: lib, code: code, mnemo: mnemo, cur: cur, status: status, calc: calc });
     }
     S.results = res;
@@ -272,7 +273,7 @@
       Number(r.cur.F) === v.F && Number(r.cur.G) === v.G && Number(r.cur.T) === v.T);
   }
   function isDone(r) {
-    return !isEmpty(r.cur.F) && !isEmpty(r.cur.G) && !isEmpty(r.cur.T) && !changed(r);
+    return !isEmpty(r.cur.F) && !isEmpty(r.cur.G) && !isEmpty(r.cur.T) && !changed(r) && (!!r.calc || Number(r.cur.T) > 0);
   }
   function shown(r) {
     var v = vals(r);
@@ -319,13 +320,13 @@
 
   // ---------- Rendu ----------
   function render() {
-    var s = { all: S.results.length, exact: 0, code: 0, none: 0, manuel: 0 };
+    var s = { all: S.results.length, exact: 0, code: 0, none: 0, verif: 0 };
     S.results.forEach(function (r) { s[r.status]++; });
     var chips = [
-      ['alertes', '⚠ Alertes (' + s.none + ')', s.none ? 'bad' : ''],
+      ['alertes', '⚠ Saisies manuelles (' + s.none + ')', s.none ? 'bad' : ''],
+      ['verif', 'À vérifier (' + s.verif + ')', ''],
       ['exact', 'Correspondance parfaite (' + s.exact + ')', ''],
       ['code', 'Via code/mnémonique (' + s.code + ')', ''],
-      ['manuel', 'Saisies existantes (' + s.manuel + ')', ''],
       ['tous', 'Toutes (' + s.all + ')', '']
     ];
     document.getElementById('chips').innerHTML = chips.map(function (c) {
@@ -334,7 +335,7 @@
       (S.cols.commission ? (S.excluded ? '<span class="muted">' + S.excluded + ' ligne(s) de commission exclue(s)</span>' : '')
                          : '<span class="muted">Colonne « Libellé long commission OF » introuvable : aucun filtrage.</span>');
 
-    if (s.none > 0) setMsg(s.none + ' ligne(s) n’ont pas pu être remplies automatiquement : voir l’onglet « Alertes ».', 'err');
+    if (s.none > 0) setMsg(s.none + ' ligne(s) n’ont pas pu être remplies automatiquement : voir l’onglet « Saisies manuelles ».', 'err');
     else setMsg('Toutes les lignes ont une correspondance ou une saisie.', 'okk');
 
     var rows = filtered();
@@ -357,7 +358,7 @@
     rows.slice(0, MAX_ROWS).forEach(function (r) {
       var v = vals(r);
       var m = S.man[r.id], manual = !!(m && m.on);
-      var tag = { exact: ['t-exact', 'Parfaite'], code: ['t-code', 'Code/mnémo'], none: ['t-none', 'Non remplie'], manuel: ['t-manuel', 'Déjà saisie'] }[r.status];
+      var tag = { exact: ['t-exact', 'Parfaite'], code: ['t-code', 'Code/mnémo'], none: ['t-none', 'À saisir'], verif: ['t-verif', 'À vérifier'], manuel: ['t-manuel', 'Saisie'] }[r.status];
       var extra = '';
       if (manual) extra = ' <span class="tag t-manuel">Manuel</span>';
       else if (S.pick[r.id]) extra = ' <span class="tag t-prop">Proposition</span>';
@@ -405,6 +406,7 @@
     (S.byEtab[r.etab] || []).forEach(function (x) { if (x.dnc && norm(x.dnc) !== norm(r.libetab)) others[x.dnc] = 1; });
     var ol = Object.keys(others);
     if (ol.length) h += '<p class="muted">Nom de l’établissement dans les tables sources (dnc) : ' + esc(ol.join(' / ')) + '</p>';
+    if (r.status === 'verif') h += '<p class="diff">Correspondance parfaite trouvée, mais d’autres formations de cet établissement ont le même mnémonique : vérifiez et cumulez au besoin.</p>';
     if (!p.hasEtab) {
       h += '<p class="muted">Aucune ligne pour cet établissement (« ' + esc(r.etab) + ' ») dans les tables 1ère et 2nde : vérifier l’identifiant ou cocher « À modifier manuellement ».</p>';
     } else {
@@ -459,10 +461,10 @@
   document.getElementById('btnSelAuto').addEventListener('click', function () {
     var n = 0;
     S.results.forEach(function (r) {
-      if (r.calc && changed(r)) { S.chk[r.id] = true; n++; }
+      if (r.calc && r.status !== 'verif' && changed(r)) { S.chk[r.id] = true; n++; }
     });
     render();
-    setMsg(n + ' correspondance(s) cochée(s). Cliquez sur « Remplir la table » pour écrire F, G et Total.', 'info');
+    setMsg(n + ' correspondance(s) cochée(s) (les lignes « À vérifier » ne sont pas cochées). Cliquez sur « Remplir la table » pour écrire F, G et Total.', 'info');
   });
   document.getElementById('search').addEventListener('input', function (e) { S.search = e.target.value; render(); });
   document.getElementById('chkHide').addEventListener('change', function (e) { S.hideDone = e.target.checked; render(); });
