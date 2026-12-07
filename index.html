@@ -87,15 +87,15 @@
       { name: 'CONSTAT-2', niveau: '2nde' }
     ],
     tcols: {
-      etab: 'Identifiant établissement OF',
-      lib: 'Libellé formation OF',
-      code: 'code métier formation OF',
-      mnemo: 'mnémonique formation OF',
-      F: 'Nb présents F',
-      G: 'Nb présents G',
-      T: 'Nb présents Total'
+      etab: 'UAI',
+      lib: 'LIB FORMATION',
+      code: 'SPEC',
+      mnemo: 'MNEMONIQUE',
+      F: 'PRESENTS F',
+      G: 'PRESENTS G',
+      T: 'PRESENTS'
     },
-    optcols: { libetab: 'Libetab', commission: 'Libellé long commission OF' },   // colonnes facultatives
+    optcols: { libetab: 'LIB ETAB' },   // colonnes facultatives (ajouter commission: 'nom de colonne' pour réactiver l'exclusion)
     excluded: ['COMMISSION APPRENTISSAGE', 'COMMISSION VOEUX DE RECENSEMENT', 'VOEU HORS ACADEMIE', 'VOEUX APPRENTISSAGE GENERIQUES'],
     scols: { etab: 'etab', libmef: 'libmef', mefst11u: 'mefst11u', libmefu: 'libmefu', sexe: 'Sexe' }
   };
@@ -346,8 +346,8 @@
     document.getElementById('chips').innerHTML = chips.map(function (c) {
       return '<span class="chip ' + c[2] + (S.filter === c[0] ? ' active' : '') + '" data-filter="' + c[0] + '">' + c[1] + '</span>';
     }).join('') +
-      (S.cols.commission ? (S.excluded ? '<span class="muted">' + S.excluded + ' ligne(s) de commission exclue(s)</span>' : '')
-                         : '<span class="muted">Colonne « Libellé long commission OF » introuvable : aucun filtrage.</span>');
+      (CFG.optcols.commission ? (S.cols.commission ? (S.excluded ? '<span class="muted">' + S.excluded + ' ligne(s) de commission exclue(s)</span>' : '')
+                         : '<span class="muted">Colonne de commission introuvable : aucun filtrage.</span>') : '');
 
     if (s.none > 0) setMsg(s.none + ' ligne(s) n’ont pas pu être remplies automatiquement : voir l’onglet « Saisies manuelles ».', 'err');
     else setMsg('Toutes les lignes ont une correspondance ou une saisie.', 'okk');
@@ -467,7 +467,7 @@
       }
       rows.forEach(function (r) { delete S.chk[r.id]; delete S.man[r.id]; delete S.pick[r.id]; delete S.pc[r.id]; delete S.plist[r.id]; });
       await loadAll();
-      setMsg(rows.length + ' ligne(s) de ' + CFG.target + ' remplie(s) (Nb présents F, G et Total).', 'okk');
+      setMsg(rows.length + ' ligne(s) de ' + CFG.target + ' remplie(s) (PRESENTS F, PRESENTS G et PRESENTS).', 'okk');
     } catch (e) { setMsg('Erreur : ' + e.message, 'err'); render(); }
   }
 
@@ -643,7 +643,7 @@
     h += '</ul>';
     if (I.requiredMissing.length) h += '<p class="warn">Colonnes indispensables absentes du fichier : ' + esc(I.requiredMissing.join(', ')) + '. Remplacement impossible.</p>';
     else h += '<p class="warn">Les ' + I.oldIds.length + ' lignes actuelles de « ' + esc(I.name) + ' » seront supprimées et remplacées par celles du fichier.' +
-      (I.name === CFG.target ? ' Les valeurs F, G et Total déjà écrites seront perdues si le fichier ne les contient pas.' : '') + '</p>';
+      (I.name === CFG.target ? ' Les valeurs PRESENTS, PRESENTS F et PRESENTS G déjà écrites seront perdues si le fichier ne les contient pas.' : '') + '</p>';
     h += '<button class="primary" data-impgo="1"' + (I.requiredMissing.length ? ' disabled' : '') + '>Remplacer la table</button> ' +
       '<button data-impcancel="1">Annuler</button></div>';
     el.innerHTML = h;
