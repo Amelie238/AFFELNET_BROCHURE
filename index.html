@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Brochure – Remplissage des présents (fin T1)</title>
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <style>
   :root { --bg:#fff; --fg:#1f2933; --muted:#667085; --line:#e4e7ec; --accent:#2563eb; --ok:#15803d; --warn:#b45309; --bad:#b91c1c; --soft:#f6f8fa; }
   * { box-sizing: border-box; }
@@ -156,7 +155,10 @@
     setMsg('Chargement des tables…', 'info');
     var ids = await grist.docApi.listTables();
     S.tableId = await resolveTableId(CFG.target, ids);
-    var t = await grist.docApi.fetchTable(S.tableId);
+    var srcIds = await Promise.all(CFG.sources.map(function (src) { return resolveTableId(src.name, ids); }));
+    // les 3 tables sont lues en parallèle
+    var fetched = await Promise.all([S.tableId].concat(srcIds).map(function (id) { return grist.docApi.fetchTable(id); }));
+    var t = fetched[0];
     var keys = Object.keys(t);
     S.cols = {};
     var missing = [];
@@ -169,10 +171,10 @@
     if (missing.length) throw new Error('Colonnes introuvables dans ' + CFG.target + ' : ' + missing.join(', '));
     S.data = t;
 
-    S.byEtab = {};
+    // index : établissement -> lignes ; établissement -> libellé -> lignes ; établissement -> mnémonique -> lignes
+    S.byEtab = Object.create(null); S.lib = Object.create(null); S.mn = Object.create(null);
     for (var s = 0; s < CFG.sources.length; s++) {
-      var sid = await resolveTableId(CFG.sources[s].name, ids);
-      var st = await grist.docApi.fetchTable(sid);
+      var sid = srcIds[s], st = fetched[s + 1];
       var sk = Object.keys(st);
       var c = {}, miss = [];
       Object.keys(CFG.scols).forEach(function (k) {
@@ -182,22 +184,27 @@
       if (miss.length) throw new Error('Colonnes introuvables dans ' + CFG.sources[s].name + ' : ' + miss.join(', '));
       c.dnc = findKey(sk, 'dnc');
       c.div = findKey(sk, 'Div1');
-      var n = st.id.length;
+      var colE = st[c.etab], colM = st[c.mefst11u], colU = st[c.libmefu], colL = st[c.libmef], colS = st[c.sexe];
+      var colD = c.dnc ? st[c.dnc] : null, colV = c.div ? st[c.div] : null;
+      var niv = CFG.sources[s].niveau, n = st.id.length;
       for (var i = 0; i < n; i++) {
-        var etab = tr(st[c.etab][i]);
-        var mef = tr(st[c.mefst11u][i]);
-        var lu = tr(st[c.libmefu][i]);
+        var etab = tr(colE[i]);
+        var mef = tr(colM[i]);
+        var lu = tr(colU[i]);
         var row = {
-          tid: sid, rid: st.id[i],
-          niveau: CFG.sources[s].niveau,
-          libmef: tr(st[c.libmef][i]),
+          tid: sid, rid: st.id[i], niveau: niv,
+          libmef: tr(colL[i]),
           mef5: mef.slice(-5),
           lib6: lu.slice(0, 6),
-          sexe: tr(st[c.sexe][i]),
-          dnc: c.dnc ? tr(st[c.dnc][i]) : '',
-          div: c.div ? tr(st[c.div][i]) : ''
+          sexe: tr(colS[i]),
+          dnc: colD ? tr(colD[i]) : '',
+          div: colV ? tr(colV[i]) : ''
         };
-        (S.byEtab[etab] = S.byEtab[etab] || []).push(row);
+        (S.byEtab[etab] || (S.byEtab[etab] = [])).push(row);
+        var L = S.lib[etab] || (S.lib[etab] = Object.create(null));
+        (L[row.libmef] || (L[row.libmef] = [])).push(row);
+        var M = S.mn[etab] || (S.mn[etab] = Object.create(null));
+        (M[row.lib6] || (M[row.lib6] = [])).push(row);
       }
     }
     analyse();
@@ -254,16 +261,16 @@
       var etab = tr(d[c.etab][i]), lib = tr(d[c.lib][i]), code = tr(d[c.code][i]), mnemo = tr(d[c.mnemo][i]);
       var libetab = c.libetab ? tr(d[c.libetab][i]) : '';
       var cur = { F: d[c.F][i], G: d[c.G][i], T: d[c.T][i] };
-      var rows = S.byEtab[etab] || [];
       var status = 'none', calc = null;
-      var exact = lib ? rows.filter(function (r) { return r.libmef === lib; }) : [];
+      var Le = S.lib[etab], Me = S.mn[etab];
+      var exact = (lib && Le && Le[lib]) || [];
       if (exact.length) {
         status = 'exact'; calc = count(exact); exact.forEach(function (x) { x.used = true; });
         var ed = {};
         exact.forEach(function (x) { ed[x.div] = true; });
-        if (mnemo && rows.some(function (x) { return x.libmef !== lib && x.lib6 === mnemo && ed[x.div]; })) status = 'verif';
+        if (mnemo && Me && Me[mnemo] && Me[mnemo].some(function (x) { return x.libmef !== lib && ed[x.div]; })) status = 'verif';
       } else if (code && mnemo) {
-        var fb = rows.filter(function (r) { return r.mef5 === code && r.lib6 === mnemo; });
+        var fb = ((Me && Me[mnemo]) || []).filter(function (r) { return r.mef5 === code; });
         if (fb.length) { status = 'code'; calc = count(fb); fb.forEach(function (x) { x.used = true; }); }
       }
       res.push({ id: d.id[i], etab: etab, libetab: libetab, lib: lib, code: code, mnemo: mnemo, cur: cur, status: status, calc: calc });
@@ -343,8 +350,11 @@
 
   // ---------- Rendu ----------
   function render() {
-    var s = { all: S.results.length, exact: 0, code: 0, none: 0, verif: 0 };
-    S.results.forEach(function (r) { s[r.status]++; });
+    var s = { all: 0, exact: 0, code: 0, none: 0, verif: 0 }, hid = 0;
+    S.results.forEach(function (r) {
+      if (S.hideDone && isDone(r)) { hid++; return; }
+      s.all++; s[r.status]++;
+    });
     var chips = [
       ['alertes', '⚠ Saisies manuelles (' + s.none + ')', s.none ? 'bad' : ''],
       ['verif', 'À vérifier (' + s.verif + ')', ''],
@@ -355,6 +365,7 @@
     document.getElementById('chips').innerHTML = chips.map(function (c) {
       return '<span class="chip ' + c[2] + (S.filter === c[0] ? ' active' : '') + '" data-filter="' + c[0] + '">' + c[1] + '</span>';
     }).join('') +
+      (hid ? '<span class="muted">' + hid + ' ligne(s) masquée(s)</span>' : '') +
       (CFG.optcols.commission ? (S.cols.commission ? (S.excluded ? '<span class="muted">' + S.excluded + ' ligne(s) de commission exclue(s)</span>' : '')
                          : '<span class="muted">Colonne de commission introuvable : aucun filtrage.</span>') : '');
 
@@ -759,6 +770,18 @@
 
   // ---------- Import Excel (remplacement d'une table) ----------
   var impName = null;
+  var xlsxPromise = null;
+  function loadXLSX() {
+    if (window.XLSX) return Promise.resolve();
+    if (!xlsxPromise) xlsxPromise = new Promise(function (resolve, reject) {
+      var sc = document.createElement('script');
+      sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+      sc.onload = resolve;
+      sc.onerror = function () { xlsxPromise = null; reject(new Error('La bibliothèque de lecture Excel n’a pas pu être chargée (accès à cdnjs.cloudflare.com bloqué ?).')); };
+      document.head.appendChild(sc);
+    });
+    return xlsxPromise;
+  }
   (function buildImpBar() {
     var bar = document.getElementById('impBar');
     [CFG.target, CFG.sources[0].name, CFG.sources[1].name].forEach(function (n) {
@@ -916,7 +939,7 @@
   document.addEventListener('click', function (e) {
     var t = e.target;
     if (t.dataset.imp) {
-      if (typeof XLSX === 'undefined') { setMsg('La bibliothèque de lecture Excel n’a pas pu être chargée (accès à cdnjs.cloudflare.com bloqué ?).', 'err'); return; }
+      loadXLSX().catch(function () {});
       impName = t.dataset.imp;
       var f = document.getElementById('fileImp');
       f.value = '';
@@ -929,6 +952,7 @@
     try {
       if (t.id === 'fileImp' && t.files && t.files[0]) {
         var file = t.files[0];
+        await loadXLSX();
         var buf = await file.arrayBuffer();
         var wb = XLSX.read(buf, { type: 'array' });
         S.imp = { name: impName, file: file.name, wb: wb, sheet: wb.SheetNames[0] };
