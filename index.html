@@ -43,6 +43,8 @@
   .t-none { background:#fee2e2; color:var(--bad); }
   .t-manuel { background:#e0e7ff; color:#3730a3; }
   .t-verif { background:#ffedd5; color:#c2410c; }
+  .t-cumul { background:#ede9fe; color:#6d28d9; }
+  .t-ca { background:#ccfbf1; color:#0f766e; }
   .t-prop { background:#cffafe; color:#0e7490; }
   tr.alert > td { background:#fffafa; }
   tr.checked > td { background:#f0f7ff; }
@@ -71,7 +73,7 @@
 </div>
 <div class="bar" id="verBar" style="position:static"><b>Vérifications :</b>
   <button data-view="verif1">🔎 1 · AFFECTATION : effectifs non renseignés</button>
-  <button data-view="verif2">🔎 2 · CONSTAT-1 / CONSTAT-2 : lignes non utilisées</button>
+  <button data-view="verif2">🔎 2 · CONSTAT-1 / CONSTAT-2 / CONSTAT-A : lignes non utilisées</button>
   <button data-view="main">↩ Tableau principal</button>
 </div>
 <div class="bar" id="impBar" style="position:static"><b>Remplacer une table par un fichier Excel :</b></div>
@@ -99,7 +101,13 @@
       G: 'PRESENTS G',
       T: 'PRESENTS'
     },
-    optcols: { libetab: 'LIB ETAB' },   // colonnes facultatives (ajouter commission: 'nom de colonne' pour réactiver l'exclusion)
+    optcols: { libetab: 'LIB ETAB', denom: 'DENOM COMPL', ville: 'VILLE' },   // colonnes facultatives (ajouter commission: 'nom de colonne' pour réactiver l'exclusion)
+    cumulLib: 'UNIT.LOCALIS.INCLUS.SCOL.DISP.COLLECTIF',   // formation cumulée avec la formation exacte si même classe (Div1)
+    sourceA: {
+      name: 'CONSTAT-A', niveau: 'A',
+      cols: { mn: 'Mnémonique', lib: 'Libellé formation', den: 'Den. comp. étab. acc.', ville: 'Ville étab. acc.' },
+      optcols: { sexe: 'Sexe', div: 'Div1' }
+    },
     excluded: ['COMMISSION APPRENTISSAGE', 'COMMISSION VOEUX DE RECENSEMENT', 'VOEU HORS ACADEMIE', 'VOEUX APPRENTISSAGE GENERIQUES'],
     scols: { etab: 'etab', libmef: 'libmef', mefst11u: 'mefst11u', libmefu: 'libmefu', sexe: 'Sexe' }
   };
@@ -151,13 +159,17 @@
     throw new Error('Table introuvable : ' + name);
   }
 
+  function akey(mn, lib, den, ville) { return [mn, lib, den, ville].map(norm).join('|'); }
+
   async function loadAll() {
     setMsg('Chargement des tables…', 'info');
     var ids = await grist.docApi.listTables();
     S.tableId = await resolveTableId(CFG.target, ids);
     var srcIds = await Promise.all(CFG.sources.map(function (src) { return resolveTableId(src.name, ids); }));
+    var aId = null;
+    try { aId = await resolveTableId(CFG.sourceA.name, ids); } catch (e) { aId = null; }
     // les 3 tables sont lues en parallèle
-    var fetched = await Promise.all([S.tableId].concat(srcIds).map(function (id) { return grist.docApi.fetchTable(id); }));
+    var fetched = await Promise.all([S.tableId].concat(srcIds, aId ? [aId] : []).map(function (id) { return grist.docApi.fetchTable(id); }));
     var t = fetched[0];
     var keys = Object.keys(t);
     S.cols = {};
@@ -207,6 +219,29 @@
         (M[row.lib6] || (M[row.lib6] = [])).push(row);
       }
     }
+    // CONSTAT-A : comparaison sur Mnémonique, Libellé formation, Den. comp. étab. acc., Ville étab. acc.
+    S.Akey = Object.create(null); S.Arows = []; S.Asexe = false; S.Atid = aId;
+    if (aId) {
+      var ast = fetched[1 + srcIds.length], ak = Object.keys(ast), ac = {}, am = [];
+      Object.keys(CFG.sourceA.cols).forEach(function (k) {
+        ac[k] = findKey(ak, CFG.sourceA.cols[k]);
+        if (!ac[k]) am.push(CFG.sourceA.cols[k]);
+      });
+      if (am.length) throw new Error('Colonnes introuvables dans ' + CFG.sourceA.name + ' : ' + am.join(', '));
+      Object.keys(CFG.sourceA.optcols).forEach(function (k) { ac[k] = findKey(ak, CFG.sourceA.optcols[k]); });
+      S.Asexe = !!ac.sexe;
+      for (var q = 0; q < ast.id.length; q++) {
+        var ar = {
+          tid: aId, rid: ast.id[q], niveau: CFG.sourceA.niveau,
+          mn: tr(ast[ac.mn][q]), lib: tr(ast[ac.lib][q]), den: tr(ast[ac.den][q]), ville: tr(ast[ac.ville][q]),
+          sexe: ac.sexe ? tr(ast[ac.sexe][q]) : '', div: ac.div ? tr(ast[ac.div][q]) : ''
+        };
+        ar.nm = norm(ar.mn); ar.nl = norm(ar.lib); ar.nd = norm(ar.den); ar.nv = norm(ar.ville);
+        ar.key = ar.nm + '|' + ar.nl + '|' + ar.nd + '|' + ar.nv;
+        S.Arows.push(ar);
+        (S.Akey[ar.key] || (S.Akey[ar.key] = [])).push(ar);
+      }
+    }
     analyse();
   }
 
@@ -225,7 +260,7 @@
     return uni ? inter / uni : 0;
   }
 
-  function proposals(etab, lib, code, mnemo) {
+  function proposals(etab, lib, code, mnemo, tgt) {
     var rows = S.byEtab[etab] || [];
     var groups = {};
     rows.forEach(function (r) {
@@ -245,6 +280,22 @@
       if (j > 0) why.push('libellé proche (' + Math.round(j * 100) + '%)');
       return { g: g, score: score, why: why, c: count(g.rows) };
     });
+    if (S.Atid && tgt) {
+      var tm = norm(tgt.mnemo), tlb = norm(tgt.lib), td = norm(tgt.denom), tv = norm(tgt.ville);
+      Object.keys(S.Akey).forEach(function (k) {
+        var rs = S.Akey[k], x = rs[0], sc = 0, why = [];
+        if (tm && x.nm === tm) { sc += 60; why.push('mnémonique = ' + x.mn); }
+        if (tlb && x.nl === tlb) { sc += 60; why.push('libellé identique'); }
+        else { var j2 = jaccard(tl, tokens(x.lib)); sc += Math.round(j2 * 40); if (j2 > 0) why.push('libellé proche (' + Math.round(j2 * 100) + '%)'); }
+        if (td && x.nd === td) { sc += 20; why.push('dénomination = ' + x.den); }
+        if (tv && x.nv === tv) { sc += 20; why.push('ville = ' + x.ville); }
+        if (sc >= 60) {
+          var g = { niveau: CFG.sourceA.niveau, libmef: x.lib, mef5: '', lib6: x.mn, dnc: x.den + (x.ville ? ' · ' + x.ville : ''), rows: rs, divs: {} };
+          rs.forEach(function (r) { if (r.div) g.divs[r.div] = (g.divs[r.div] || 0) + 1; });
+          list.push({ g: g, score: sc, why: why, c: count(rs) });
+        }
+      });
+    }
     list.sort(function (a, b) { return b.score - a.score; });
     var good = list.filter(function (x) { return x.score > 0; });
     return { list: (good.length ? good : list).slice(0, 10), hasEtab: rows.length > 0, relevant: good.length > 0 };
@@ -261,19 +312,37 @@
       var etab = tr(d[c.etab][i]), lib = tr(d[c.lib][i]), code = tr(d[c.code][i]), mnemo = tr(d[c.mnemo][i]);
       var libetab = c.libetab ? tr(d[c.libetab][i]) : '';
       var cur = { F: d[c.F][i], G: d[c.G][i], T: d[c.T][i] };
-      var status = 'none', calc = null;
+      var status = 'none', calc = null, cumulN = 0;
       var Le = S.lib[etab], Me = S.mn[etab];
       var exact = (lib && Le && Le[lib]) || [];
       if (exact.length) {
-        status = 'exact'; calc = count(exact); exact.forEach(function (x) { x.used = true; });
         var ed = {};
         exact.forEach(function (x) { ed[x.div] = true; });
-        if (mnemo && Me && Me[mnemo] && Me[mnemo].some(function (x) { return x.libmef !== lib && ed[x.div]; })) status = 'verif';
+        var ul = (lib !== CFG.cumulLib && Le && Le[CFG.cumulLib]) ? Le[CFG.cumulLib].filter(function (x) { return ed[x.div]; }) : [];
+        if (ul.length) {
+          // formation exacte + formation « UNIT.LOCALIS… » de la même classe : cumul automatique
+          status = 'cumul'; cumulN = ul.length;
+          calc = count(exact.concat(ul));
+          exact.forEach(function (x) { x.used = true; });
+          ul.forEach(function (x) { x.used = true; });
+        } else {
+          status = 'exact'; calc = count(exact); exact.forEach(function (x) { x.used = true; });
+          if (mnemo && Me && Me[mnemo] && Me[mnemo].some(function (x) { return x.libmef !== lib && ed[x.div]; })) status = 'verif';
+        }
       } else if (code && mnemo) {
         var fb = ((Me && Me[mnemo]) || []).filter(function (r) { return r.mef5 === code; });
         if (fb.length) { status = 'code'; calc = count(fb); fb.forEach(function (x) { x.used = true; }); }
       }
-      res.push({ id: d.id[i], etab: etab, libetab: libetab, lib: lib, code: code, mnemo: mnemo, cur: cur, status: status, calc: calc });
+      var denom = c.denom ? tr(d[c.denom][i]) : '', ville = c.ville ? tr(d[c.ville][i]) : '';
+      if (status === 'none' && S.Atid && mnemo && lib) {
+        var ra = S.Akey[akey(mnemo, lib, denom, ville)];
+        if (ra && ra.length) {
+          status = 'constata'; calc = count(ra);
+          if (!S.Asexe) { calc.F = Number(cur.F) || 0; calc.G = Number(cur.G) || 0; }
+          ra.forEach(function (x) { x.used = true; });
+        }
+      }
+      res.push({ id: d.id[i], etab: etab, libetab: libetab, lib: lib, code: code, mnemo: mnemo, denom: denom, ville: ville, cumulN: cumulN, cur: cur, status: status, calc: calc });
     }
     S.results = res;
     S.excluded = ex;
@@ -352,7 +421,7 @@
 
   // ---------- Rendu ----------
   function render() {
-    var s = { all: 0, exact: 0, code: 0, none: 0, verif: 0 }, hid = 0;
+    var s = { all: 0, exact: 0, code: 0, none: 0, verif: 0, cumul: 0, constata: 0 }, hid = 0;
     S.results.forEach(function (r) {
       if (S.hideDone && isDone(r)) { hid++; return; }
       s.all++; s[r.status]++;
@@ -360,8 +429,10 @@
     var chips = [
       ['alertes', '⚠ Saisies manuelles (' + s.none + ')', s.none ? 'bad' : ''],
       ['verif', 'À vérifier (' + s.verif + ')', ''],
+      ['cumul', 'Lignes cumulées (' + s.cumul + ')', ''],
       ['exact', 'Correspondance parfaite (' + s.exact + ')', ''],
       ['code', 'Via code/mnémonique (' + s.code + ')', ''],
+      ['constata', 'Via ' + CFG.sourceA.name + ' (' + s.constata + ')', ''],
       ['tous', 'Toutes (' + s.all + ')', '']
     ];
     document.getElementById('chips').innerHTML = chips.map(function (c) {
@@ -394,7 +465,7 @@
     rows.slice(0, MAX_ROWS).forEach(function (r) {
       var v = vals(r);
       var m = S.man[r.id], manual = !!(m && m.on);
-      var tag = { exact: ['t-exact', 'Parfaite'], code: ['t-code', 'Code/mnémo'], none: ['t-none', 'À saisir'], verif: ['t-verif', 'À vérifier'], manuel: ['t-manuel', 'Saisie'] }[r.status];
+      var tag = { exact: ['t-exact', 'Parfaite'], code: ['t-code', 'Code/mnémo'], none: ['t-none', 'À saisir'], verif: ['t-verif', 'À vérifier'], cumul: ['t-cumul', 'Cumulée'], constata: ['t-ca', CFG.sourceA.name], manuel: ['t-manuel', 'Saisie'] }[r.status];
       var extra = '';
       if (manual) extra = ' <span class="tag t-manuel">Manuel</span>';
       else if (S.pick[r.id]) extra = ' <span class="tag t-prop">Proposition</span>';
@@ -438,7 +509,7 @@
   }
 
   function detail(r) {
-    var p = proposals(r.etab, r.lib, r.code, r.mnemo);
+    var p = proposals(r.etab, r.lib, r.code, r.mnemo, r);
     S.plist[r.id] = p.list;
     var sel = S.pc[r.id] || {};
     var h = '<div class="detail"><h4>' + esc(r.etab) + (r.libetab ? ' · ' + esc(r.libetab) : '') + ' — ' + esc(r.lib) + '</h4>';
@@ -446,15 +517,16 @@
     (S.byEtab[r.etab] || []).forEach(function (x) { if (x.dnc && norm(x.dnc) !== norm(r.libetab)) others[x.dnc] = 1; });
     var ol = Object.keys(others);
     if (ol.length) h += '<p class="muted">Nom de l’établissement dans les tables sources (dnc) : ' + esc(ol.join(' / ')) + '</p>';
+    if (r.status === 'cumul') h += '<p class="diff">Valeurs cumulées : formation exacte + ' + r.cumulN + ' ligne(s) « ' + esc(CFG.cumulLib) + ' » de la même classe (Div1).</p>';
     if (r.status === 'verif') h += '<p class="diff">Correspondance parfaite trouvée, mais une autre formation de cet établissement a le même mnémonique dans la même classe (Div1) : vérifiez et cumulez au besoin.</p>';
-    if (!p.hasEtab) {
+    if (!p.list.length) {
       h += '<p class="muted">Aucune ligne pour cet établissement (« ' + esc(r.etab) + ' ») dans les tables 1ère et 2nde : vérifier l’identifiant ou cocher « À modifier manuellement ».</p>';
     } else {
       h += '<p class="muted">' + (p.relevant ? 'Propositions trouvées pour cet établissement :' : 'Aucune formation proche ; formations présentes pour cet établissement :') + '</p>';
       p.list.forEach(function (x, i) {
         var dn = dncOf(x.g, r);
         h += '<div class="prop"><input type="checkbox" data-pc="' + r.id + '" data-pi="' + i + '"' + (sel[i] ? ' checked' : '') + ' title="Cocher pour cumuler">' +
-          '<div class="l"><b>' + esc(x.g.libmef) + '</b> <span class="muted">(' + esc(x.g.niveau) + ')</span>' +
+          '<div class="l"><b>' + esc(x.g.libmef) + '</b> <span class="muted">(' + esc(x.g.niveau === CFG.sourceA.niveau ? CFG.sourceA.name : x.g.niveau) + ')</span>' +
           (dn ? ' <span class="muted">· dnc : ' + esc(dn) + '</span>' : '') +
           '<div class="s">code ' + esc(x.g.mef5) + ' · mnémo ' + esc(x.g.lib6) + (x.why.length ? ' · ' + esc(x.why.join(', ')) : '') + '</div>' + divLine(x.g) + '</div>' +
           '<div>F ' + x.c.F + ' · G ' + x.c.G + ' · Total ' + x.c.T + '</div>' +
@@ -600,6 +672,7 @@
     for (var i = 0; i < bs.length; i++) bs[i].classList.toggle('primary', bs[i].dataset.view === S.view);
   }
   function srcName(niveau) {
+    if (niveau === CFG.sourceA.niveau) return CFG.sourceA.name;
     for (var i = 0; i < CFG.sources.length; i++) if (CFG.sources[i].niveau === niveau) return CFG.sources[i].name;
     return niveau;
   }
@@ -632,6 +705,24 @@
         if (x.div) g.divs[x.div] = (g.divs[x.div] || 0) + 1;
       });
     });
+    var tmn = {};
+    S.results.forEach(function (r) {
+      if (!r.mnemo) return;
+      var kk = norm(r.mnemo);
+      (tmn[kk] = tmn[kk] || []).push(r.lib + (r.ville ? ' – ' + r.ville : ''));
+    });
+    (S.Arows || []).forEach(function (x) {
+      if (x.used) return;
+      var k = 'A||' + x.key;
+      var g = gs[k];
+      if (!g) {
+        g = gs[k] = { key: k, niveau: x.niveau, tid: x.tid, etab: '', libmef: x.lib, mef5: '', lib6: x.mn, dnc: x.den + (x.ville ? ' · ' + x.ville : ''), ids: [], F: 0, G: 0, divs: {}, libs: tmn[x.nm] || null, isA: true };
+        out.push(g);
+      }
+      g.ids.push(x.rid);
+      if (x.sexe === '2') g.F++; else if (x.sexe === '1') g.G++;
+      if (x.div) g.divs[x.div] = (g.divs[x.div] || 0) + 1;
+    });
     if (q) out = out.filter(function (g) { return norm(g.etab + ' ' + g.dnc + ' ' + g.libmef + ' ' + g.mef5 + ' ' + g.lib6).indexOf(q) >= 0; });
     out.sort(function (a, b) { return (a.etab + '|' + a.libmef + '|' + a.niveau).localeCompare(b.etab + '|' + b.libmef + '|' + b.niveau, 'fr', { numeric: true }); });
     return out;
@@ -656,7 +747,7 @@
       var rows = v1Rows();
       var all = rows.length > 0 && rows.every(function (r) { return S.v1.chk[r.id]; });
       h += '<h3>Vérification 1 — lignes de ' + esc(CFG.target) + ' dont « ' + esc(CFG.tcols.T) + ' » n’est pas renseigné (' + rows.length + ')</h3>' +
-        '<p class="muted">Cochez « Normal » quand l’absence d’effectif est normale : ces lignes seront supprimées de ' + esc(CFG.target) + '. Les lignes non cochées restent dans la table. Le statut indique si une correspondance a été trouvée dans ' + esc(CFG.sources[0].name) + ' / ' + esc(CFG.sources[1].name) + '.</p>' +
+        '<p class="muted">Cochez « Normal » quand l’absence d’effectif est normale : ces lignes seront supprimées de ' + esc(CFG.target) + '. Les lignes non cochées restent dans la table. Le statut indique si une correspondance a été trouvée dans ' + esc(CFG.sources[0].name) + ' / ' + esc(CFG.sources[1].name) + (S.Atid ? ' / ' + esc(CFG.sourceA.name) : '') + '.</p>' +
         '<p><label><input type="checkbox" data-v1zero="1"' + (S.v1.zero ? ' checked' : '') + '> Considérer la valeur 0 comme « non renseignée »</label></p>';
       h += actionBar();
       h += '<table><thead><tr><th class="c"><input type="checkbox" data-vall="1"' + (all ? ' checked' : '') + ' title="Tout cocher « normal »"></th>' +
@@ -676,14 +767,14 @@
       S.v2list = gs;
       var tot = gs.reduce(function (a, g) { return a + g.ids.length; }, 0);
       var all2 = gs.length > 0 && gs.every(function (g) { return S.v2.chk[g.key]; });
-      h += '<h3>Vérification 2 — lignes de ' + esc(CFG.sources[0].name) + ' et ' + esc(CFG.sources[1].name) + ' non utilisées pour alimenter ' + esc(CFG.target) + ' (' + tot + ' ligne(s), ' + gs.length + ' groupe(s))</h3>' +
+      h += '<h3>Vérification 2 — lignes de ' + esc(CFG.sources[0].name) + ', ' + esc(CFG.sources[1].name) + (S.Atid ? ' et ' + esc(CFG.sourceA.name) : '') + ' non utilisées pour alimenter ' + esc(CFG.target) + ' (' + tot + ' ligne(s), ' + gs.length + ' groupe(s))</h3>' +
         '<p class="muted">Les lignes sont regroupées par table, établissement, formation, code et mnémonique. Cochez « Normal » quand leur non-utilisation est normale : toutes les lignes du groupe seront supprimées de leur table.</p>';
       h += actionBar();
       h += '<table><thead><tr><th class="c"><input type="checkbox" data-vall="1"' + (all2 ? ' checked' : '') + ' title="Tout cocher « normal »"></th>' +
         '<th>Normal ?</th><th>Table</th><th>etab</th><th>dnc</th><th>libmef</th><th>Code</th><th>Mnémo</th><th class="num">Lignes</th><th class="num">F</th><th class="num">G</th><th>Classes (Div1)</th><th>Formations de cet établissement dans ' + esc(CFG.target) + '</th></tr></thead><tbody>';
       gs.slice(0, MAXV).forEach(function (g, i) {
         var dv = Object.keys(g.divs).sort().map(function (d) { return d + ' (' + g.divs[d] + ')'; }).join(', ');
-        var libs = g.libs ? (function () { var u = g.libs.filter(function (x, j) { return g.libs.indexOf(x) === j; }); return u.slice(0, 4).join(' · ') + (u.length > 4 ? ' … (+' + (u.length - 4) + ')' : ''); })() : '<span class="diff">Établissement absent de ' + esc(CFG.target) + '</span>';
+        var libs = g.libs ? (function () { var u = g.libs.filter(function (x, j) { return g.libs.indexOf(x) === j; }); return u.slice(0, 4).join(' · ') + (u.length > 4 ? ' … (+' + (u.length - 4) + ')' : ''); })() : (g.isA ? '<span class="diff">Aucune formation de même mnémonique dans ' + esc(CFG.target) + '</span>' : '<span class="diff">Établissement absent de ' + esc(CFG.target) + '</span>');
         h += '<tr' + (S.v2.chk[g.key] ? ' class="checked"' : '') + '><td class="c"><input type="checkbox" data-vk="2" data-vid="' + i + '"' + (S.v2.chk[g.key] ? ' checked' : '') + '></td>' +
           '<td>' + (S.v2.chk[g.key] ? 'Normal → supprimer' : 'À traiter') + '</td>' +
           '<td>' + esc(srcName(g.niveau)) + '</td><td>' + esc(g.etab) + '</td><td>' + esc(g.dnc) + '</td><td>' + esc(g.libmef) + '</td><td>' + esc(g.mef5) + '</td><td>' + esc(g.lib6) + '</td>' +
@@ -786,7 +877,7 @@
   }
   (function buildImpBar() {
     var bar = document.getElementById('impBar');
-    [CFG.target, CFG.sources[0].name, CFG.sources[1].name].forEach(function (n) {
+    [CFG.target, CFG.sources[0].name, CFG.sources[1].name, CFG.sourceA.name].forEach(function (n) {
       var b = document.createElement('button');
       b.textContent = '📥 ' + n;
       b.dataset.imp = n;
@@ -798,6 +889,7 @@
   })();
 
   function requiredFor(name) {
+    if (name === CFG.sourceA.name) return [CFG.sourceA.cols.mn, CFG.sourceA.cols.lib];
     if (name === CFG.target) return [CFG.tcols.etab, CFG.tcols.lib];
     return [CFG.scols.etab, CFG.scols.libmef, CFG.scols.sexe];
   }
