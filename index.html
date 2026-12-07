@@ -63,6 +63,7 @@
   <button id="btnSelAuto" title="Coche toutes les lignes ayant une correspondance (parfaite ou via code/mnémonique) dont les valeurs diffèrent de la table">☑ Cocher les correspondances trouvées</button>
   <button id="btnApply" class="primary" disabled>Remplir la table : 0 ligne cochée</button>
   <input type="search" id="search" placeholder="Filtrer (établissement, formation…)" size="32">
+  <label><input type="checkbox" id="chkHide"> Masquer les lignes déjà importées</label>
 </div>
 <div id="msg"></div>
 <div class="chips" id="chips"></div>
@@ -86,7 +87,8 @@
       G: 'Nb présents G',
       T: 'Nb présents Total'
     },
-    optcols: { libetab: 'Libetab' },   // colonne facultative
+    optcols: { libetab: 'Libetab', commission: 'Libellé long commission OF' },   // colonnes facultatives
+    excluded: ['COMMISSION APPRENTISSAGE', 'COMMISSION VOEUX DE RECENSEMENT', 'VOEU HORS ACADEMIE', 'VOEUX APPRENTISSAGE GENERIQUES'],
     scols: { etab: 'etab', libmef: 'libmef', mefst11u: 'mefst11u', libmefu: 'libmefu', sexe: 'Sexe' }
   };
   var MAX_ROWS = 500;
@@ -120,7 +122,10 @@
     filter: 'alertes', open: {}, search: '',
     chk: {},   // id -> true : ligne cochée pour écriture
     man: {},   // id -> {on, F, G, T} : saisie manuelle
-    pick: {},  // id -> {F, G, T} : proposition choisie
+    pick: {},  // id -> {F, G, T} : proposition choisie (ou cumul)
+    pc: {},    // id -> {index: true} : propositions cochées pour cumul
+    plist: {}, // id -> liste des propositions affichées
+    hideDone: false, excluded: 0,
     sort: { key: null, dir: 1 }
   };
 
@@ -159,6 +164,7 @@
         if (!c[k]) miss.push(CFG.scols[k]);
       });
       if (miss.length) throw new Error('Colonnes introuvables dans ' + CFG.sources[s].name + ' : ' + miss.join(', '));
+      c.dnc = findKey(sk, 'dnc');
       var n = st.id.length;
       for (var i = 0; i < n; i++) {
         var etab = tr(st[c.etab][i]);
@@ -169,7 +175,8 @@
           libmef: tr(st[c.libmef][i]),
           mef5: mef.slice(-5),
           lib6: lu.slice(0, 6),
-          sexe: tr(st[c.sexe][i])
+          sexe: tr(st[c.sexe][i]),
+          dnc: c.dnc ? tr(st[c.dnc][i]) : ''
         };
         (S.byEtab[etab] = S.byEtab[etab] || []).push(row);
       }
@@ -197,7 +204,7 @@
     var groups = {};
     rows.forEach(function (r) {
       var k = r.niveau + '||' + r.libmef + '||' + r.mef5 + '||' + r.lib6;
-      (groups[k] = groups[k] || { niveau: r.niveau, libmef: r.libmef, mef5: r.mef5, lib6: r.lib6, rows: [] }).rows.push(r);
+      (groups[k] = groups[k] || { niveau: r.niveau, libmef: r.libmef, mef5: r.mef5, lib6: r.lib6, dnc: r.dnc, rows: [] }).rows.push(r);
     });
     var tl = tokens(lib);
     var list = Object.keys(groups).map(function (k) {
@@ -212,13 +219,17 @@
     });
     list.sort(function (a, b) { return b.score - a.score; });
     var good = list.filter(function (x) { return x.score > 0; });
-    return { list: (good.length ? good : list).slice(0, 6), hasEtab: rows.length > 0, relevant: good.length > 0 };
+    return { list: (good.length ? good : list).slice(0, 10), hasEtab: rows.length > 0, relevant: good.length > 0 };
   }
 
   function analyse() {
     var d = S.data, c = S.cols;
-    var res = [];
+    var res = [], ex = 0;
     for (var i = 0; i < d.id.length; i++) {
+      if (c.commission) {
+        var com = norm(tr(d[c.commission][i]));
+        if (CFG.excluded.some(function (x) { return norm(x) === com; })) { ex++; continue; }
+      }
       var etab = tr(d[c.etab][i]), lib = tr(d[c.lib][i]), code = tr(d[c.code][i]), mnemo = tr(d[c.mnemo][i]);
       var libetab = c.libetab ? tr(d[c.libetab][i]) : '';
       var cur = { F: d[c.F][i], G: d[c.G][i], T: d[c.T][i] };
@@ -235,6 +246,7 @@
       res.push({ id: d.id[i], etab: etab, libetab: libetab, lib: lib, code: code, mnemo: mnemo, cur: cur, status: status, calc: calc });
     }
     S.results = res;
+    S.excluded = ex;
     render();
   }
 
@@ -259,6 +271,9 @@
     return !(!isEmpty(r.cur.F) && !isEmpty(r.cur.G) && !isEmpty(r.cur.T) &&
       Number(r.cur.F) === v.F && Number(r.cur.G) === v.G && Number(r.cur.T) === v.T);
   }
+  function isDone(r) {
+    return !isEmpty(r.cur.F) && !isEmpty(r.cur.G) && !isEmpty(r.cur.T) && !changed(r);
+  }
   function shown(r) {
     var v = vals(r);
     return v ? { F: v.F, G: v.G, T: v.T } : { F: r.cur.F, G: r.cur.G, T: r.cur.T };
@@ -281,6 +296,7 @@
   function filtered() {
     var rows = S.results.filter(function (r) {
       if (!matches(r)) return false;
+      if (S.hideDone && isDone(r)) return false;
       if (S.filter === 'alertes') return r.status === 'none';
       if (S.filter === 'tous') return true;
       return r.status === S.filter;
@@ -314,7 +330,9 @@
     ];
     document.getElementById('chips').innerHTML = chips.map(function (c) {
       return '<span class="chip ' + c[2] + (S.filter === c[0] ? ' active' : '') + '" data-filter="' + c[0] + '">' + c[1] + '</span>';
-    }).join('');
+    }).join('') +
+      (S.cols.commission ? (S.excluded ? '<span class="muted">' + S.excluded + ' ligne(s) de commission exclue(s)</span>' : '')
+                         : '<span class="muted">Colonne « Libellé long commission OF » introuvable : aucun filtrage.</span>');
 
     if (s.none > 0) setMsg(s.none + ' ligne(s) n’ont pas pu être remplies automatiquement : voir l’onglet « Alertes ».', 'err');
     else setMsg('Toutes les lignes ont une correspondance ou une saisie.', 'okk');
@@ -367,20 +385,44 @@
     updateApply();
   }
 
+  function dncOf(g, r) { return g.dnc && norm(g.dnc) !== norm(r.libetab) ? g.dnc : ''; }
+  function cum(id) {
+    var list = S.plist[id] || [], sel = S.pc[id] || {}, o = { F: 0, G: 0, T: 0, n: 0 };
+    list.forEach(function (x, i) { if (sel[i]) { o.F += x.c.F; o.G += x.c.G; o.T += x.c.T; o.n++; } });
+    return o;
+  }
+  function cumText(id) {
+    var c = cum(id);
+    return c.n ? 'Cumul de ' + c.n + ' proposition(s) : F ' + c.F + ' · G ' + c.G + ' · Total ' + c.T : 'Cochez des propositions pour les cumuler';
+  }
+
   function detail(r) {
     var p = proposals(r.etab, r.lib, r.code, r.mnemo);
+    S.plist[r.id] = p.list;
+    var sel = S.pc[r.id] || {};
     var h = '<div class="detail"><h4>' + esc(r.etab) + (r.libetab ? ' · ' + esc(r.libetab) : '') + ' — ' + esc(r.lib) + '</h4>';
+    var others = {};
+    (S.byEtab[r.etab] || []).forEach(function (x) { if (x.dnc && norm(x.dnc) !== norm(r.libetab)) others[x.dnc] = 1; });
+    var ol = Object.keys(others);
+    if (ol.length) h += '<p class="muted">Nom de l’établissement dans les tables sources (dnc) : ' + esc(ol.join(' / ')) + '</p>';
     if (!p.hasEtab) {
       h += '<p class="muted">Aucune ligne pour cet établissement (« ' + esc(r.etab) + ' ») dans les tables 1ère et 2nde : vérifier l’identifiant ou cocher « À modifier manuellement ».</p>';
     } else {
       h += '<p class="muted">' + (p.relevant ? 'Propositions trouvées pour cet établissement :' : 'Aucune formation proche ; formations présentes pour cet établissement :') + '</p>';
-      p.list.forEach(function (x) {
-        h += '<div class="prop"><div class="l"><b>' + esc(x.g.libmef) + '</b> <span class="muted">(' + esc(x.g.niveau) + ')</span>' +
+      p.list.forEach(function (x, i) {
+        var dn = dncOf(x.g, r);
+        h += '<div class="prop"><input type="checkbox" data-pc="' + r.id + '" data-pi="' + i + '"' + (sel[i] ? ' checked' : '') + ' title="Cocher pour cumuler">' +
+          '<div class="l"><b>' + esc(x.g.libmef) + '</b> <span class="muted">(' + esc(x.g.niveau) + ')</span>' +
+          (dn ? ' <span class="muted">· dnc : ' + esc(dn) + '</span>' : '') +
           '<div class="s">code ' + esc(x.g.mef5) + ' · mnémo ' + esc(x.g.lib6) + (x.why.length ? ' · ' + esc(x.why.join(', ')) : '') + '</div></div>' +
           '<div>F ' + x.c.F + ' · G ' + x.c.G + ' · Total ' + x.c.T + '</div>' +
-          '<button class="small" data-prop="' + r.id + '" data-f="' + x.c.F + '" data-g="' + x.c.G + '" data-t="' + x.c.T + '">Choisir</button></div>';
+          '<button class="small" data-prop="' + r.id + '" data-f="' + x.c.F + '" data-g="' + x.c.G + '" data-t="' + x.c.T + '">Choisir seule</button></div>';
       });
-      h += '<p class="muted">« Choisir » place les valeurs dans la ligne et la coche ; elles ne sont écrites dans la table qu’avec « Écrire la sélection ».</p>';
+      h += '<div class="prop"><div class="l"><b id="cum_' + r.id + '">' + esc(cumText(r.id)) + '</b></div>' +
+        '<button class="small" data-cumall="' + r.id + '">Tout cocher</button>' +
+        '<button class="small" data-cumnone="' + r.id + '">Tout décocher</button>' +
+        '<button class="small primary" data-cumapply="' + r.id + '">Appliquer le cumul</button></div>';
+      h += '<p class="muted">« Choisir seule » ou « Appliquer le cumul » place les valeurs dans la ligne et la coche ; elles ne sont écrites dans la table qu’avec « Remplir la table ».</p>';
     }
     return h + '</div>';
   }
@@ -403,7 +445,7 @@
         await grist.docApi.applyUserActions([['BulkUpdateRecord', S.tableId, part.map(function (r) { return r.id; }), data]]);
         setMsg('Écriture… ' + Math.min(i + CH, rows.length) + ' / ' + rows.length, 'info');
       }
-      rows.forEach(function (r) { delete S.chk[r.id]; delete S.man[r.id]; delete S.pick[r.id]; });
+      rows.forEach(function (r) { delete S.chk[r.id]; delete S.man[r.id]; delete S.pick[r.id]; delete S.pc[r.id]; delete S.plist[r.id]; });
       await loadAll();
       setMsg(rows.length + ' ligne(s) de ' + CFG.target + ' remplie(s) (Nb présents F, G et Total).', 'okk');
     } catch (e) { setMsg('Erreur : ' + e.message, 'err'); render(); }
@@ -423,6 +465,7 @@
     setMsg(n + ' correspondance(s) cochée(s). Cliquez sur « Remplir la table » pour écrire F, G et Total.', 'info');
   });
   document.getElementById('search').addEventListener('input', function (e) { S.search = e.target.value; render(); });
+  document.getElementById('chkHide').addEventListener('change', function (e) { S.hideDone = e.target.checked; render(); });
 
   function byId(id) { return S.results.filter(function (r) { return String(r.id) === String(id); })[0]; }
 
@@ -442,6 +485,21 @@
       if (S.man[id]) S.man[id].on = false;
       S.chk[id] = true;
       S.open[id] = false;
+      render();
+    }
+    else if (t.dataset.cumall) {
+      var ida = t.dataset.cumall, all = {};
+      (S.plist[ida] || []).forEach(function (x, i) { all[i] = true; });
+      S.pc[ida] = all; render();
+    }
+    else if (t.dataset.cumnone) { S.pc[t.dataset.cumnone] = {}; render(); }
+    else if (t.dataset.cumapply) {
+      var idc = t.dataset.cumapply, c = cum(idc);
+      if (!c.n) { setMsg('Cochez au moins une proposition à cumuler.', 'err'); return; }
+      S.pick[idc] = { F: c.F, G: c.G, T: c.T };
+      if (S.man[idc]) S.man[idc].on = false;
+      S.chk[idc] = true;
+      S.open[idc] = false;
       render();
     }
   });
@@ -469,6 +527,12 @@
         S.man[r.id].on = false;
       }
       render();
+    } else if (t.dataset.pc) {
+      var pid = t.dataset.pc;
+      S.pc[pid] = S.pc[pid] || {};
+      if (t.checked) S.pc[pid][t.dataset.pi] = true; else delete S.pc[pid][t.dataset.pi];
+      var el = document.getElementById('cum_' + pid);
+      if (el) el.textContent = cumText(pid);
     }
   });
 
