@@ -65,11 +65,10 @@
 <h1>Brochure – Nb présents fin T1 (F / G / Total)</h1>
 
 <div class="bar">
-  <button id="btnReload">↻ Recharger / Analyser</button>
   <button id="btnSelAuto" title="Coche toutes les lignes ayant une correspondance (parfaite ou via code/mnémonique) dont les valeurs diffèrent de la table">☑ Cocher les correspondances trouvées</button>
   <button id="btnApply" class="primary" disabled>Remplir la table : 0 ligne cochée</button>
   <input type="search" id="search" placeholder="Filtrer (établissement, formation…)" size="32">
-  <label><input type="checkbox" id="chkHide"> Masquer les lignes déjà importées</label>
+  <label><input type="checkbox" id="chkHide"> Masquer les effectifs de présents déjà complétés</label>
 </div>
 <div class="bar" id="impBar" style="position:static"><b>Remplacer une table par un fichier Excel :</b></div>
 <div id="impPanel"></div>
@@ -472,9 +471,6 @@
   }
 
   // ---------- Événements ----------
-  document.getElementById('btnReload').addEventListener('click', function () {
-    loadAll().catch(function (e) { setMsg('Erreur : ' + e.message, 'err'); });
-  });
   document.getElementById('btnApply').addEventListener('click', writeSelection);
   document.getElementById('btnSelAuto').addEventListener('click', function () {
     var n = 0;
@@ -593,6 +589,17 @@
     return [CFG.scols.etab, CFG.scols.libmef, CFG.scols.sexe];
   }
 
+  function guessKind(rows, idx) {
+    var any = false;
+    for (var i = 0; i < rows.length; i++) {
+      var v = rows[i][idx];
+      if (v === null || v === undefined || v === '') continue;
+      any = true;
+      if (typeof v !== 'number') return 'string';
+    }
+    return any ? 'number' : 'string';
+  }
+
   async function prepareImport() {
     var I = S.imp;
     var ws = I.wb.Sheets[I.sheet];
@@ -602,17 +609,29 @@
     I.tableId = await resolveTableId(I.name, ids);
     var t = await grist.docApi.fetchTable(I.tableId);
     var keys = Object.keys(t).filter(function (k) { return k !== 'id' && k !== 'manualSort'; });
+    var body = arr.slice(1).filter(function (r) {
+      return r.some(function (v) { return v !== null && v !== undefined && v !== ''; });
+    });
+    var keepAll = (I.name === CFG.target);   // AFFECTATION : import intégral, colonnes manquantes créées
     var headers = arr[0].map(function (h) { return h == null ? '' : String(h).trim(); });
-    I.map = []; I.unknown = [];
+    I.map = []; I.unknown = []; I.newCols = [];
     var used = {};
     headers.forEach(function (h, idx) {
+      if (!h && keepAll) {
+        var has = body.some(function (r) { return r[idx] !== null && r[idx] !== undefined && r[idx] !== ''; });
+        if (has) h = 'Colonne ' + (idx + 1);
+      }
       if (!h) return;
       var key = findKey(keys, h);
-      if (key && !used[key]) { used[key] = 1; I.map.push({ idx: idx, key: key }); } else I.unknown.push(h);
+      if (key && !used[key]) { used[key] = 1; I.map.push({ idx: idx, key: key }); }
+      else if (keepAll) I.newCols.push({ idx: idx, label: h, kind: guessKind(body, idx) });
+      else I.unknown.push(h);
     });
     I.missing = keys.filter(function (k) { return !used[k]; });
     var mapped = I.map.map(function (m) { return m.key; });
-    I.requiredMissing = requiredFor(I.name).filter(function (w) { return !findKey(mapped, w); });
+    var allLabels = headers.filter(function (h) { return h; });
+    I.requiredMissing = requiredFor(I.name).filter(function (w) { return !findKey(mapped, w) && !(keepAll && findKey(allLabels, w)); });
+    I.block = !keepAll && I.requiredMissing.length > 0;
     I.oldIds = t.id.slice();
     I.sample = {};
     keys.forEach(function (k) {
@@ -623,13 +642,14 @@
       }
       I.sample[k] = kind;
     });
-    I.rows = arr.slice(1);
+    I.rows = body;
     renderImport();
   }
 
   function renderImport() {
     var I = S.imp, el = document.getElementById('impPanel');
     if (!I) { el.innerHTML = ''; return; }
+    var keepAll = (I.name === CFG.target);
     var h = '<div class="imp"><h3>Remplacer « ' + esc(I.name) + ' » par le fichier « ' + esc(I.file) + ' »</h3>';
     if (I.wb.SheetNames.length > 1) {
       h += '<p>Feuille : <select data-impsheet="1">' + I.wb.SheetNames.map(function (n) {
@@ -637,14 +657,22 @@
       }).join('') + '</select></p>';
     }
     h += '<ul><li><b>' + I.rows.length + '</b> ligne(s) dans le fichier, <b>' + I.oldIds.length + '</b> ligne(s) actuellement dans la table</li>' +
-      '<li><b>' + I.map.length + '</b> colonne(s) reconnue(s)</li>';
-    if (I.unknown.length) h += '<li>Colonnes du fichier ignorées (absentes de la table) : ' + esc(I.unknown.join(', ')) + '</li>';
+      '<li><b>' + I.map.length + '</b> colonne(s) déjà présente(s) dans la table</li>';
+    if (keepAll) {
+      if (I.newCols.length) h += '<li><b>' + I.newCols.length + '</b> colonne(s) du fichier absente(s) de la table, qui seront créées : ' + esc(I.newCols.map(function (c) { return c.label; }).join(', ')) + '</li>';
+      h += '<li>Import intégral : toutes les lignes du fichier sont importées telles quelles, doublons compris (seules les lignes totalement vides sont ignorées).</li>';
+    } else if (I.unknown.length) {
+      h += '<li>Colonnes du fichier ignorées (absentes de la table) : ' + esc(I.unknown.join(', ')) + '</li>';
+    }
     if (I.missing.length) h += '<li>Colonnes de la table absentes du fichier (resteront vides) : ' + esc(I.missing.join(', ')) + '</li>';
     h += '</ul>';
-    if (I.requiredMissing.length) h += '<p class="warn">Colonnes indispensables absentes du fichier : ' + esc(I.requiredMissing.join(', ')) + '. Remplacement impossible.</p>';
-    else h += '<p class="warn">Les ' + I.oldIds.length + ' lignes actuelles de « ' + esc(I.name) + ' » seront supprimées et remplacées par celles du fichier.' +
-      (I.name === CFG.target ? ' Les valeurs PRESENTS, PRESENTS F et PRESENTS G déjà écrites seront perdues si le fichier ne les contient pas.' : '') + '</p>';
-    h += '<button class="primary" data-impgo="1"' + (I.requiredMissing.length ? ' disabled' : '') + '>Remplacer la table</button> ' +
+    if (I.block) h += '<p class="warn">Colonnes indispensables absentes du fichier : ' + esc(I.requiredMissing.join(', ')) + '. Remplacement impossible.</p>';
+    else {
+      if (I.requiredMissing.length) h += '<p class="warn">Attention : colonnes utilisées par le widget absentes du fichier : ' + esc(I.requiredMissing.join(', ')) + '.</p>';
+      h += '<p class="warn">Les ' + I.oldIds.length + ' lignes actuelles de « ' + esc(I.name) + ' » seront supprimées et remplacées par celles du fichier.' +
+        (keepAll ? ' Les valeurs PRESENTS, PRESENTS F et PRESENTS G déjà écrites seront perdues si le fichier ne les contient pas.' : '') + '</p>';
+    }
+    h += '<button class="primary" data-impgo="1"' + (I.block ? ' disabled' : '') + '>Remplacer la table</button> ' +
       '<button data-impcancel="1">Annuler</button></div>';
     el.innerHTML = h;
   }
@@ -661,6 +689,17 @@
     if (!I) return;
     var added = false;
     try {
+      // 1. création des colonnes manquantes (AFFECTATION)
+      for (var c = 0; c < (I.newCols || []).length; c++) {
+        var nc = I.newCols[c];
+        var res = await grist.docApi.applyUserActions([['AddColumn', I.tableId, nc.label, { type: nc.kind === 'number' ? 'Numeric' : 'Text', label: nc.label, isFormula: false }]]);
+        var rv = res && res.retValues && res.retValues[0];
+        var colId = (rv && rv.colId) || nc.label;
+        I.sample[colId] = nc.kind;
+        I.map.push({ idx: nc.idx, key: colId });
+      }
+      I.newCols = [];
+      // 2. ajout de toutes les lignes du fichier
       var CH = 500;
       for (var i = 0; i < I.rows.length; i += CH) {
         var part = I.rows.slice(i, i + CH);
@@ -672,6 +711,7 @@
         added = true;
         setMsg('Import… ' + Math.min(i + CH, I.rows.length) + ' / ' + I.rows.length + ' lignes ajoutées', 'info');
       }
+      // 3. suppression des anciennes lignes
       for (var j = 0; j < I.oldIds.length; j += CH) {
         await grist.docApi.applyUserActions([['BulkRemoveRecord', I.tableId, I.oldIds.slice(j, j + CH)]]);
       }
@@ -681,7 +721,7 @@
       await loadAll();
       setMsg('« ' + name + ' » remplacée : ' + n + ' ligne(s) importée(s).', 'okk');
     } catch (e) {
-      setMsg('Erreur pendant l’import : ' + e.message + (added ? ' — des lignes ont pu être ajoutées sans suppression des anciennes : vérifiez la table.' : ' — la table n’a pas été modifiée.'), 'err');
+      setMsg('Erreur pendant l’import : ' + e.message + (added ? ' — des lignes ont pu être ajoutées sans suppression des anciennes : vérifiez la table.' : ' — les lignes de la table n’ont pas été supprimées (des colonnes ont pu être créées).'), 'err');
     }
   }
 
