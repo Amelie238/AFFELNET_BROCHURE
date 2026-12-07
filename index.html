@@ -66,7 +66,6 @@
 <h1>Brochure – Nb présents fin T1 (F / G / Total)</h1>
 
 <div class="bar">
-  <button id="btnSelAuto" title="Coche toutes les lignes ayant une correspondance (parfaite ou via code/mnémonique) dont les valeurs diffèrent de la table">☑ Cocher les correspondances trouvées</button>
   <button id="btnApply" class="primary" disabled>Remplir la table : 0 ligne cochée</button>
   <input type="search" id="search" placeholder="Filtrer (établissement, formation…)" size="32">
   <label><input type="checkbox" id="chkHide"> Masquer les effectifs de présents déjà complétés</label>
@@ -260,7 +259,9 @@
       var exact = lib ? rows.filter(function (r) { return r.libmef === lib; }) : [];
       if (exact.length) {
         status = 'exact'; calc = count(exact); exact.forEach(function (x) { x.used = true; });
-        if (mnemo && rows.some(function (x) { return x.libmef !== lib && x.lib6 === mnemo; })) status = 'verif';
+        var ed = {};
+        exact.forEach(function (x) { ed[x.div] = true; });
+        if (mnemo && rows.some(function (x) { return x.libmef !== lib && x.lib6 === mnemo && ed[x.div]; })) status = 'verif';
       } else if (code && mnemo) {
         var fb = rows.filter(function (r) { return r.mef5 === code && r.lib6 === mnemo; });
         if (fb.length) { status = 'code'; calc = count(fb); fb.forEach(function (x) { x.used = true; }); }
@@ -432,7 +433,7 @@
     (S.byEtab[r.etab] || []).forEach(function (x) { if (x.dnc && norm(x.dnc) !== norm(r.libetab)) others[x.dnc] = 1; });
     var ol = Object.keys(others);
     if (ol.length) h += '<p class="muted">Nom de l’établissement dans les tables sources (dnc) : ' + esc(ol.join(' / ')) + '</p>';
-    if (r.status === 'verif') h += '<p class="diff">Correspondance parfaite trouvée, mais d’autres formations de cet établissement ont le même mnémonique : vérifiez et cumulez au besoin.</p>';
+    if (r.status === 'verif') h += '<p class="diff">Correspondance parfaite trouvée, mais une autre formation de cet établissement a le même mnémonique dans la même classe (Div1) : vérifiez et cumulez au besoin.</p>';
     if (!p.hasEtab) {
       h += '<p class="muted">Aucune ligne pour cet établissement (« ' + esc(r.etab) + ' ») dans les tables 1ère et 2nde : vérifier l’identifiant ou cocher « À modifier manuellement ».</p>';
     } else {
@@ -481,14 +482,6 @@
 
   // ---------- Événements ----------
   document.getElementById('btnApply').addEventListener('click', writeSelection);
-  document.getElementById('btnSelAuto').addEventListener('click', function () {
-    var n = 0;
-    S.results.forEach(function (r) {
-      if (r.calc && r.status !== 'verif' && changed(r)) { S.chk[r.id] = true; n++; }
-    });
-    render();
-    setMsg(n + ' correspondance(s) cochée(s) (les lignes « À vérifier » ne sont pas cochées). Cliquez sur « Remplir la table » pour écrire F, G et Total.', 'info');
-  });
   document.getElementById('search').addEventListener('input', function (e) { S.search = e.target.value; render(); renderVerif(); });
   document.getElementById('chkHide').addEventListener('change', function (e) { S.hideDone = e.target.checked; render(); });
 
