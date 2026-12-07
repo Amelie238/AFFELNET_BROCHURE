@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Brochure – Remplissage des présents (fin T1)</title>
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <style>
   :root { --bg:#fff; --fg:#1f2933; --muted:#667085; --line:#e4e7ec; --accent:#2563eb; --ok:#15803d; --warn:#b45309; --bad:#b91c1c; --soft:#f6f8fa; }
   * { box-sizing: border-box; }
@@ -52,6 +53,10 @@
   .prop:last-child { border-bottom:0; }
   .prop .l { flex:1; }
   .prop .s { color: var(--muted); font-size: 11px; }
+  .imp { border:1px solid var(--bad); background:#fffaf0; border-radius:8px; padding:10px; margin:8px 0; }
+  .imp h3 { margin: 0 0 6px; font-size: 13px; }
+  .imp ul { margin: 4px 0 8px 18px; padding: 0; }
+  .imp .warn { color: var(--bad); font-weight: 600; }
   .muted { color: var(--muted); }
   .diff { color: var(--warn); font-weight: 600; }
 </style>
@@ -66,6 +71,8 @@
   <input type="search" id="search" placeholder="Filtrer (établissement, formation…)" size="32">
   <label><input type="checkbox" id="chkHide"> Masquer les lignes déjà importées</label>
 </div>
+<div class="bar" id="impBar" style="position:static"><b>Remplacer une table par un fichier Excel :</b></div>
+<div id="impPanel"></div>
 <div id="msg"></div>
 <div class="chips" id="chips"></div>
 <div class="wrap" id="out"></div>
@@ -109,6 +116,9 @@
   function findKey(keys, wanted) {
     var w = norm(wanted);
     for (var i = 0; i < keys.length; i++) if (norm(keys[i]) === w) return keys[i];
+    function loose(x) { return String(x).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, ''); }
+    var l = loose(wanted);
+    for (var j = 0; j < keys.length; j++) if (loose(keys[j]) === l) return keys[j];
     return null;
   }
   function setMsg(text, kind) {
@@ -166,6 +176,7 @@
       });
       if (miss.length) throw new Error('Colonnes introuvables dans ' + CFG.sources[s].name + ' : ' + miss.join(', '));
       c.dnc = findKey(sk, 'dnc');
+      c.div = findKey(sk, 'Div1');
       var n = st.id.length;
       for (var i = 0; i < n; i++) {
         var etab = tr(st[c.etab][i]);
@@ -177,7 +188,8 @@
           mef5: mef.slice(-5),
           lib6: lu.slice(0, 6),
           sexe: tr(st[c.sexe][i]),
-          dnc: c.dnc ? tr(st[c.dnc][i]) : ''
+          dnc: c.dnc ? tr(st[c.dnc][i]) : '',
+          div: c.div ? tr(st[c.div][i]) : ''
         };
         (S.byEtab[etab] = S.byEtab[etab] || []).push(row);
       }
@@ -205,7 +217,9 @@
     var groups = {};
     rows.forEach(function (r) {
       var k = r.niveau + '||' + r.libmef + '||' + r.mef5 + '||' + r.lib6;
-      (groups[k] = groups[k] || { niveau: r.niveau, libmef: r.libmef, mef5: r.mef5, lib6: r.lib6, dnc: r.dnc, rows: [] }).rows.push(r);
+      var gg = groups[k] = groups[k] || { niveau: r.niveau, libmef: r.libmef, mef5: r.mef5, lib6: r.lib6, dnc: r.dnc, rows: [], divs: {} };
+      gg.rows.push(r);
+      if (r.div) gg.divs[r.div] = (gg.divs[r.div] || 0) + 1;
     });
     var tl = tokens(lib);
     var list = Object.keys(groups).map(function (k) {
@@ -386,6 +400,10 @@
     updateApply();
   }
 
+  function divLine(g) {
+    var k = Object.keys(g.divs || {}).sort();
+    return k.length ? '<div class="s">classes (Div1) : ' + esc(k.map(function (d) { return d + ' (' + g.divs[d] + ')'; }).join(', ')) + '</div>' : '';
+  }
   function dncOf(g, r) { return g.dnc && norm(g.dnc) !== norm(r.libetab) ? g.dnc : ''; }
   function cum(id) {
     var list = S.plist[id] || [], sel = S.pc[id] || {}, o = { F: 0, G: 0, T: 0, n: 0 };
@@ -416,7 +434,7 @@
         h += '<div class="prop"><input type="checkbox" data-pc="' + r.id + '" data-pi="' + i + '"' + (sel[i] ? ' checked' : '') + ' title="Cocher pour cumuler">' +
           '<div class="l"><b>' + esc(x.g.libmef) + '</b> <span class="muted">(' + esc(x.g.niveau) + ')</span>' +
           (dn ? ' <span class="muted">· dnc : ' + esc(dn) + '</span>' : '') +
-          '<div class="s">code ' + esc(x.g.mef5) + ' · mnémo ' + esc(x.g.lib6) + (x.why.length ? ' · ' + esc(x.why.join(', ')) : '') + '</div></div>' +
+          '<div class="s">code ' + esc(x.g.mef5) + ' · mnémo ' + esc(x.g.lib6) + (x.why.length ? ' · ' + esc(x.why.join(', ')) : '') + '</div>' + divLine(x.g) + '</div>' +
           '<div>F ' + x.c.F + ' · G ' + x.c.G + ' · Total ' + x.c.T + '</div>' +
           '<button class="small" data-prop="' + r.id + '" data-f="' + x.c.F + '" data-g="' + x.c.G + '" data-t="' + x.c.T + '">Choisir seule</button></div>';
       });
@@ -553,6 +571,146 @@
       }
       updateApply();
     }
+  });
+
+  // ---------- Import Excel (remplacement d'une table) ----------
+  var impName = null;
+  (function buildImpBar() {
+    var bar = document.getElementById('impBar');
+    [CFG.target, CFG.sources[0].name, CFG.sources[1].name].forEach(function (n) {
+      var b = document.createElement('button');
+      b.textContent = '📥 ' + n;
+      b.dataset.imp = n;
+      bar.appendChild(b);
+    });
+    var f = document.createElement('input');
+    f.type = 'file'; f.id = 'fileImp'; f.accept = '.xlsx,.xlsm,.xls,.csv'; f.style.display = 'none';
+    bar.appendChild(f);
+  })();
+
+  function requiredFor(name) {
+    if (name === CFG.target) return [CFG.tcols.etab, CFG.tcols.lib];
+    return [CFG.scols.etab, CFG.scols.libmef, CFG.scols.sexe];
+  }
+
+  async function prepareImport() {
+    var I = S.imp;
+    var ws = I.wb.Sheets[I.sheet];
+    var arr = XLSX.utils.sheet_to_json(ws, { header: 1, defval: null, raw: true, blankrows: false });
+    if (arr.length < 2) throw new Error('La feuille « ' + I.sheet + ' » ne contient pas de données (il faut une ligne d’en-têtes puis des lignes).');
+    var ids = await grist.docApi.listTables();
+    I.tableId = await resolveTableId(I.name, ids);
+    var t = await grist.docApi.fetchTable(I.tableId);
+    var keys = Object.keys(t).filter(function (k) { return k !== 'id' && k !== 'manualSort'; });
+    var headers = arr[0].map(function (h) { return h == null ? '' : String(h).trim(); });
+    I.map = []; I.unknown = [];
+    var used = {};
+    headers.forEach(function (h, idx) {
+      if (!h) return;
+      var key = findKey(keys, h);
+      if (key && !used[key]) { used[key] = 1; I.map.push({ idx: idx, key: key }); } else I.unknown.push(h);
+    });
+    I.missing = keys.filter(function (k) { return !used[k]; });
+    var mapped = I.map.map(function (m) { return m.key; });
+    I.requiredMissing = requiredFor(I.name).filter(function (w) { return !findKey(mapped, w); });
+    I.oldIds = t.id.slice();
+    I.sample = {};
+    keys.forEach(function (k) {
+      var kind = 'unknown';
+      for (var i = 0; i < t.id.length; i++) {
+        var v = t[k][i];
+        if (v !== null && v !== undefined && v !== '') { kind = typeof v; break; }
+      }
+      I.sample[k] = kind;
+    });
+    I.rows = arr.slice(1);
+    renderImport();
+  }
+
+  function renderImport() {
+    var I = S.imp, el = document.getElementById('impPanel');
+    if (!I) { el.innerHTML = ''; return; }
+    var h = '<div class="imp"><h3>Remplacer « ' + esc(I.name) + ' » par le fichier « ' + esc(I.file) + ' »</h3>';
+    if (I.wb.SheetNames.length > 1) {
+      h += '<p>Feuille : <select data-impsheet="1">' + I.wb.SheetNames.map(function (n) {
+        return '<option' + (n === I.sheet ? ' selected' : '') + '>' + esc(n) + '</option>';
+      }).join('') + '</select></p>';
+    }
+    h += '<ul><li><b>' + I.rows.length + '</b> ligne(s) dans le fichier, <b>' + I.oldIds.length + '</b> ligne(s) actuellement dans la table</li>' +
+      '<li><b>' + I.map.length + '</b> colonne(s) reconnue(s)</li>';
+    if (I.unknown.length) h += '<li>Colonnes du fichier ignorées (absentes de la table) : ' + esc(I.unknown.join(', ')) + '</li>';
+    if (I.missing.length) h += '<li>Colonnes de la table absentes du fichier (resteront vides) : ' + esc(I.missing.join(', ')) + '</li>';
+    h += '</ul>';
+    if (I.requiredMissing.length) h += '<p class="warn">Colonnes indispensables absentes du fichier : ' + esc(I.requiredMissing.join(', ')) + '. Remplacement impossible.</p>';
+    else h += '<p class="warn">Les ' + I.oldIds.length + ' lignes actuelles de « ' + esc(I.name) + ' » seront supprimées et remplacées par celles du fichier.' +
+      (I.name === CFG.target ? ' Les valeurs F, G et Total déjà écrites seront perdues si le fichier ne les contient pas.' : '') + '</p>';
+    h += '<button class="primary" data-impgo="1"' + (I.requiredMissing.length ? ' disabled' : '') + '>Remplacer la table</button> ' +
+      '<button data-impcancel="1">Annuler</button></div>';
+    el.innerHTML = h;
+  }
+
+  function convVal(v, kind) {
+    if (v === null || v === undefined || v === '') return kind === 'string' ? '' : null;
+    if (kind === 'string') return String(v);
+    if (kind === 'number' && typeof v === 'string' && v.trim() !== '' && !isNaN(Number(v))) return Number(v);
+    return v;
+  }
+
+  async function doImport() {
+    var I = S.imp;
+    if (!I) return;
+    var added = false;
+    try {
+      var CH = 500;
+      for (var i = 0; i < I.rows.length; i += CH) {
+        var part = I.rows.slice(i, i + CH);
+        var cols = {};
+        I.map.forEach(function (m) {
+          cols[m.key] = part.map(function (r) { return convVal(r[m.idx], I.sample[m.key]); });
+        });
+        await grist.docApi.applyUserActions([['BulkAddRecord', I.tableId, part.map(function () { return null; }), cols]]);
+        added = true;
+        setMsg('Import… ' + Math.min(i + CH, I.rows.length) + ' / ' + I.rows.length + ' lignes ajoutées', 'info');
+      }
+      for (var j = 0; j < I.oldIds.length; j += CH) {
+        await grist.docApi.applyUserActions([['BulkRemoveRecord', I.tableId, I.oldIds.slice(j, j + CH)]]);
+      }
+      var n = I.rows.length, name = I.name;
+      S.imp = null; renderImport();
+      S.chk = {}; S.man = {}; S.pick = {}; S.pc = {}; S.plist = {}; S.open = {};
+      await loadAll();
+      setMsg('« ' + name + ' » remplacée : ' + n + ' ligne(s) importée(s).', 'okk');
+    } catch (e) {
+      setMsg('Erreur pendant l’import : ' + e.message + (added ? ' — des lignes ont pu être ajoutées sans suppression des anciennes : vérifiez la table.' : ' — la table n’a pas été modifiée.'), 'err');
+    }
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (t.dataset.imp) {
+      if (typeof XLSX === 'undefined') { setMsg('La bibliothèque de lecture Excel n’a pas pu être chargée (accès à cdnjs.cloudflare.com bloqué ?).', 'err'); return; }
+      impName = t.dataset.imp;
+      var f = document.getElementById('fileImp');
+      f.value = '';
+      f.click();
+    } else if (t.dataset.impgo) { doImport(); }
+    else if (t.dataset.impcancel) { S.imp = null; renderImport(); setMsg('', ''); render(); }
+  });
+  document.addEventListener('change', async function (e) {
+    var t = e.target;
+    try {
+      if (t.id === 'fileImp' && t.files && t.files[0]) {
+        var file = t.files[0];
+        var buf = await file.arrayBuffer();
+        var wb = XLSX.read(buf, { type: 'array' });
+        S.imp = { name: impName, file: file.name, wb: wb, sheet: wb.SheetNames[0] };
+        setMsg('', '');
+        await prepareImport();
+      } else if (t.dataset.impsheet && S.imp) {
+        S.imp.sheet = t.value;
+        await prepareImport();
+      }
+    } catch (err) { S.imp = null; renderImport(); setMsg('Erreur de lecture du fichier : ' + err.message, 'err'); }
   });
 
   // ---------- Démarrage ----------
