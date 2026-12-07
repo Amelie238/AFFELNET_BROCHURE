@@ -303,6 +303,8 @@
       Number(r.cur.F) === v.F && Number(r.cur.G) === v.G && Number(r.cur.T) === v.T);
   }
   function isDone(r) {
+    // une ligne en cours de traitement (cochée, proposition ou saisie en attente, panneau ouvert) n'est jamais masquée
+    if (S.chk[r.id] || S.pick[r.id] || (S.man[r.id] && S.man[r.id].on) || S.open[r.id]) return false;
     return !isEmpty(r.cur.F) && !isEmpty(r.cur.G) && !isEmpty(r.cur.T) && !changed(r) && (!!r.calc || Number(r.cur.T) > 0);
   }
   function shown(r) {
