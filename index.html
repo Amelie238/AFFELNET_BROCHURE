@@ -57,6 +57,7 @@
   .imp h3 { margin: 0 0 6px; font-size: 13px; }
   .imp ul { margin: 4px 0 8px 18px; padding: 0; }
   .imp .warn { color: var(--bad); font-weight: 600; }
+  .confirm { border:1px solid var(--bad); background:#fffaf0; border-radius:8px; padding:8px 10px; margin:8px 0; }
   .muted { color: var(--muted); }
   .diff { color: var(--warn); font-weight: 600; }
 </style>
@@ -70,11 +71,17 @@
   <input type="search" id="search" placeholder="Filtrer (établissement, formation…)" size="32">
   <label><input type="checkbox" id="chkHide"> Masquer les effectifs de présents déjà complétés</label>
 </div>
+<div class="bar" id="verBar" style="position:static"><b>Vérifications :</b>
+  <button data-view="verif1">🔎 1 · AFFECTATION : effectifs non renseignés</button>
+  <button data-view="verif2">🔎 2 · CONSTAT-1 / CONSTAT-2 : lignes non utilisées</button>
+  <button data-view="main">↩ Tableau principal</button>
+</div>
 <div class="bar" id="impBar" style="position:static"><b>Remplacer une table par un fichier Excel :</b></div>
 <div id="impPanel"></div>
 <div id="msg"></div>
 <div class="chips" id="chips"></div>
 <div class="wrap" id="out"></div>
+<div class="wrap" id="verPanel" style="display:none"></div>
 
 <script>
 (function () {
@@ -182,6 +189,7 @@
         var mef = tr(st[c.mefst11u][i]);
         var lu = tr(st[c.libmefu][i]);
         var row = {
+          tid: sid, rid: st.id[i],
           niveau: CFG.sources[s].niveau,
           libmef: tr(st[c.libmef][i]),
           mef5: mef.slice(-5),
@@ -251,17 +259,18 @@
       var status = 'none', calc = null;
       var exact = lib ? rows.filter(function (r) { return r.libmef === lib; }) : [];
       if (exact.length) {
-        status = 'exact'; calc = count(exact);
+        status = 'exact'; calc = count(exact); exact.forEach(function (x) { x.used = true; });
         if (mnemo && rows.some(function (x) { return x.libmef !== lib && x.lib6 === mnemo; })) status = 'verif';
       } else if (code && mnemo) {
         var fb = rows.filter(function (r) { return r.mef5 === code && r.lib6 === mnemo; });
-        if (fb.length) { status = 'code'; calc = count(fb); }
+        if (fb.length) { status = 'code'; calc = count(fb); fb.forEach(function (x) { x.used = true; }); }
       }
       res.push({ id: d.id[i], etab: etab, libetab: libetab, lib: lib, code: code, mnemo: mnemo, cur: cur, status: status, calc: calc });
     }
     S.results = res;
     S.excluded = ex;
     render();
+    renderVerif();
   }
 
   // ---------- Valeurs à écrire ----------
@@ -480,7 +489,7 @@
     render();
     setMsg(n + ' correspondance(s) cochée(s) (les lignes « À vérifier » ne sont pas cochées). Cliquez sur « Remplir la table » pour écrire F, G et Total.', 'info');
   });
-  document.getElementById('search').addEventListener('input', function (e) { S.search = e.target.value; render(); });
+  document.getElementById('search').addEventListener('input', function (e) { S.search = e.target.value; render(); renderVerif(); });
   document.getElementById('chkHide').addEventListener('change', function (e) { S.hideDone = e.target.checked; render(); });
 
   function byId(id) { return S.results.filter(function (r) { return String(r.id) === String(id); })[0]; }
@@ -566,6 +575,192 @@
         else if (!S.chk[r.id]) { S.chk[r.id] = true; cb.checked = true; }
       }
       updateApply();
+    }
+  });
+
+  // ---------- Vérifications ----------
+  S.view = 'main';
+  S.v1 = { zero: true, chk: {} };
+  S.v2 = { chk: {} };
+  S.v2list = [];
+  S.vconfirm = null;
+
+  function showView() {
+    var main = S.view === 'main';
+    document.getElementById('chips').style.display = main ? '' : 'none';
+    document.getElementById('out').style.display = main ? '' : 'none';
+    document.getElementById('verPanel').style.display = main ? 'none' : '';
+    var bs = document.querySelectorAll('#verBar button[data-view]');
+    for (var i = 0; i < bs.length; i++) bs[i].classList.toggle('primary', bs[i].dataset.view === S.view);
+  }
+  function srcName(niveau) {
+    for (var i = 0; i < CFG.sources.length; i++) if (CFG.sources[i].niveau === niveau) return CFG.sources[i].name;
+    return niveau;
+  }
+  function filledTotal(r) {
+    var v = r.cur.T;
+    if (isEmpty(v)) return false;
+    if (S.v1.zero && Number(v) === 0) return false;
+    return true;
+  }
+  function v1Rows() {
+    return S.results.filter(function (r) { return !filledTotal(r) && matches(r); }).sort(function (a, b) {
+      return (a.etab + '|' + a.lib).localeCompare(b.etab + '|' + b.lib, 'fr', { numeric: true });
+    });
+  }
+  function v2Groups() {
+    var tl = {};
+    S.results.forEach(function (r) { (tl[r.etab] = tl[r.etab] || []).push(r.lib); });
+    var gs = {}, out = [], q = S.search ? norm(S.search) : '';
+    Object.keys(S.byEtab).forEach(function (etab) {
+      S.byEtab[etab].forEach(function (x) {
+        if (x.used) return;
+        var k = x.niveau + '||' + etab + '||' + x.libmef + '||' + x.mef5 + '||' + x.lib6;
+        var g = gs[k];
+        if (!g) {
+          g = gs[k] = { key: k, niveau: x.niveau, tid: x.tid, etab: etab, libmef: x.libmef, mef5: x.mef5, lib6: x.lib6, dnc: x.dnc, ids: [], F: 0, G: 0, divs: {}, libs: tl[etab] || null };
+          out.push(g);
+        }
+        g.ids.push(x.rid);
+        if (x.sexe === '2') g.F++; else if (x.sexe === '1') g.G++;
+        if (x.div) g.divs[x.div] = (g.divs[x.div] || 0) + 1;
+      });
+    });
+    if (q) out = out.filter(function (g) { return norm(g.etab + ' ' + g.dnc + ' ' + g.libmef + ' ' + g.mef5 + ' ' + g.lib6).indexOf(q) >= 0; });
+    out.sort(function (a, b) { return (a.etab + '|' + a.libmef + '|' + a.niveau).localeCompare(b.etab + '|' + b.libmef + '|' + b.niveau, 'fr', { numeric: true }); });
+    return out;
+  }
+  function checkedV1() { return v1Rows().filter(function (r) { return S.v1.chk[r.id]; }); }
+  function checkedV2() { S.v2list = v2Groups(); return S.v2list.filter(function (g) { return S.v2.chk[g.key]; }); }
+
+  function updateVCount() {
+    var b = document.getElementById('vdel');
+    if (!b) return;
+    var n = S.view === 'verif1' ? checkedV1().length : checkedV2().length;
+    b.disabled = n === 0;
+    b.textContent = 'Supprimer les lignes cochées « normal » (' + n + (S.view === 'verif1' ? '' : ' groupe' + (n > 1 ? 's' : '')) + ')';
+  }
+
+  function renderVerif() {
+    showView();
+    var el = document.getElementById('verPanel');
+    if (S.view === 'main') { el.innerHTML = ''; return; }
+    var h = '', MAXV = 500;
+    if (S.view === 'verif1') {
+      var rows = v1Rows();
+      var all = rows.length > 0 && rows.every(function (r) { return S.v1.chk[r.id]; });
+      h += '<h3>Vérification 1 — lignes de ' + esc(CFG.target) + ' dont « ' + esc(CFG.tcols.T) + ' » n’est pas renseigné (' + rows.length + ')</h3>' +
+        '<p class="muted">Cochez « Normal » quand l’absence d’effectif est normale : ces lignes seront supprimées de ' + esc(CFG.target) + '. Les lignes non cochées restent dans la table. Le statut indique si une correspondance a été trouvée dans ' + esc(CFG.sources[0].name) + ' / ' + esc(CFG.sources[1].name) + '.</p>' +
+        '<p><label><input type="checkbox" data-v1zero="1"' + (S.v1.zero ? ' checked' : '') + '> Considérer la valeur 0 comme « non renseignée »</label></p>';
+      h += actionBar();
+      h += '<table><thead><tr><th class="c"><input type="checkbox" data-vall="1"' + (all ? ' checked' : '') + ' title="Tout cocher « normal »"></th>' +
+        '<th>Normal ?</th><th>' + esc(CFG.tcols.etab) + '</th><th>' + esc(CFG.optcols.libetab) + '</th><th>' + esc(CFG.tcols.lib) + '</th><th>' + esc(CFG.tcols.code) + '</th><th>' + esc(CFG.tcols.mnemo) + '</th><th class="num">' + esc(CFG.tcols.T) + '</th><th>Analyse</th></tr></thead><tbody>';
+      rows.slice(0, MAXV).forEach(function (r) {
+        var st = r.calc ? '<span class="tag t-code">Correspondance trouvée (Total ' + r.calc.T + ')</span>' : '<span class="tag t-none">Aucune correspondance</span>';
+        h += '<tr' + (S.v1.chk[r.id] ? ' class="checked"' : '') + '><td class="c"><input type="checkbox" data-vk="1" data-vid="' + r.id + '"' + (S.v1.chk[r.id] ? ' checked' : '') + '></td>' +
+          '<td>' + (S.v1.chk[r.id] ? 'Normal → supprimer' : 'À traiter') + '</td>' +
+          '<td>' + esc(r.etab) + '</td><td>' + esc(r.libetab) + '</td><td>' + esc(r.lib) + '</td><td>' + esc(r.code) + '</td><td>' + esc(r.mnemo) + '</td>' +
+          '<td class="num">' + esc(isEmpty(r.cur.T) ? '' : r.cur.T) + '</td><td>' + st + '</td></tr>';
+      });
+      h += '</tbody></table>';
+      if (!rows.length) h += '<p class="muted">Aucune ligne concernée.</p>';
+      if (rows.length > MAXV) h += '<p class="muted">' + MAXV + ' premières lignes affichées sur ' + rows.length + ' – utilisez le filtre. « Tout cocher » porte sur toutes les lignes filtrées.</p>';
+    } else {
+      var gs = v2Groups();
+      S.v2list = gs;
+      var tot = gs.reduce(function (a, g) { return a + g.ids.length; }, 0);
+      var all2 = gs.length > 0 && gs.every(function (g) { return S.v2.chk[g.key]; });
+      h += '<h3>Vérification 2 — lignes de ' + esc(CFG.sources[0].name) + ' et ' + esc(CFG.sources[1].name) + ' non utilisées pour alimenter ' + esc(CFG.target) + ' (' + tot + ' ligne(s), ' + gs.length + ' groupe(s))</h3>' +
+        '<p class="muted">Les lignes sont regroupées par table, établissement, formation, code et mnémonique. Cochez « Normal » quand leur non-utilisation est normale : toutes les lignes du groupe seront supprimées de leur table.</p>';
+      h += actionBar();
+      h += '<table><thead><tr><th class="c"><input type="checkbox" data-vall="1"' + (all2 ? ' checked' : '') + ' title="Tout cocher « normal »"></th>' +
+        '<th>Normal ?</th><th>Table</th><th>etab</th><th>dnc</th><th>libmef</th><th>Code</th><th>Mnémo</th><th class="num">Lignes</th><th class="num">F</th><th class="num">G</th><th>Classes (Div1)</th><th>Formations de cet établissement dans ' + esc(CFG.target) + '</th></tr></thead><tbody>';
+      gs.slice(0, MAXV).forEach(function (g, i) {
+        var dv = Object.keys(g.divs).sort().map(function (d) { return d + ' (' + g.divs[d] + ')'; }).join(', ');
+        var libs = g.libs ? (function () { var u = g.libs.filter(function (x, j) { return g.libs.indexOf(x) === j; }); return u.slice(0, 4).join(' · ') + (u.length > 4 ? ' … (+' + (u.length - 4) + ')' : ''); })() : '<span class="diff">Établissement absent de ' + esc(CFG.target) + '</span>';
+        h += '<tr' + (S.v2.chk[g.key] ? ' class="checked"' : '') + '><td class="c"><input type="checkbox" data-vk="2" data-vid="' + i + '"' + (S.v2.chk[g.key] ? ' checked' : '') + '></td>' +
+          '<td>' + (S.v2.chk[g.key] ? 'Normal → supprimer' : 'À traiter') + '</td>' +
+          '<td>' + esc(srcName(g.niveau)) + '</td><td>' + esc(g.etab) + '</td><td>' + esc(g.dnc) + '</td><td>' + esc(g.libmef) + '</td><td>' + esc(g.mef5) + '</td><td>' + esc(g.lib6) + '</td>' +
+          '<td class="num">' + g.ids.length + '</td><td class="num">' + g.F + '</td><td class="num">' + g.G + '</td><td>' + esc(dv) + '</td><td>' + (g.libs ? esc(libs) : libs) + '</td></tr>';
+      });
+      h += '</tbody></table>';
+      if (!gs.length) h += '<p class="muted">Aucune ligne non utilisée : toutes les lignes des tables CONSTAT ont servi.</p>';
+      if (gs.length > MAXV) h += '<p class="muted">' + MAXV + ' premiers groupes affichés sur ' + gs.length + ' – utilisez le filtre. « Tout cocher » porte sur tous les groupes filtrés.</p>';
+    }
+    el.innerHTML = h;
+    updateVCount();
+  }
+
+  function actionBar() {
+    var h = '<div class="bar" style="position:static"><button id="vdel" class="primary" data-vdel="1" disabled>Supprimer les lignes cochées « normal » (0)</button></div>';
+    if (S.vconfirm) {
+      var txt;
+      if (S.view === 'verif1') {
+        var n = checkedV1().length;
+        txt = 'Supprimer définitivement <b>' + n + '</b> ligne(s) de « ' + esc(CFG.target) + ' » ?';
+      } else {
+        var cg = checkedV2(), byT = {};
+        cg.forEach(function (g) { byT[srcName(g.niveau)] = (byT[srcName(g.niveau)] || 0) + g.ids.length; });
+        txt = 'Supprimer définitivement ' + Object.keys(byT).map(function (k) { return '<b>' + byT[k] + '</b> ligne(s) de « ' + esc(k) + ' »'; }).join(' et ') + ' ?';
+      }
+      h += '<div class="confirm"><p class="warn">' + txt + ' Cette action modifie vos tables Grist.</p>' +
+        '<button class="primary" data-vconfirm="1">Confirmer la suppression</button> <button data-vcancel="1">Annuler</button></div>';
+    }
+    return h;
+  }
+
+  async function doVDelete() {
+    var CH = 500;
+    try {
+      var total = 0, msg;
+      if (S.view === 'verif1') {
+        var ids = checkedV1().map(function (r) { return r.id; });
+        for (var i = 0; i < ids.length; i += CH) await grist.docApi.applyUserActions([['BulkRemoveRecord', S.tableId, ids.slice(i, i + CH)]]);
+        total = ids.length;
+        S.v1.chk = {};
+        S.chk = {}; S.man = {}; S.pick = {}; S.pc = {}; S.plist = {}; S.open = {};
+        msg = total + ' ligne(s) supprimée(s) de ' + CFG.target + '.';
+      } else {
+        var cg = checkedV2(), byTid = {};
+        cg.forEach(function (g) { (byTid[g.tid] = byTid[g.tid] || []).push.apply(byTid[g.tid], g.ids); });
+        var tids = Object.keys(byTid);
+        for (var k = 0; k < tids.length; k++) {
+          var arr = byTid[tids[k]];
+          for (var j = 0; j < arr.length; j += CH) await grist.docApi.applyUserActions([['BulkRemoveRecord', tids[k], arr.slice(j, j + CH)]]);
+          total += arr.length;
+        }
+        S.v2.chk = {};
+        msg = total + ' ligne(s) supprimée(s) des tables CONSTAT.';
+      }
+      S.vconfirm = null;
+      await loadAll();
+      setMsg(msg, 'okk');
+    } catch (e) { setMsg('Erreur pendant la suppression : ' + e.message, 'err'); renderVerif(); }
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (t.dataset.view) { S.view = t.dataset.view; S.vconfirm = null; if (S.view === 'main') render(); renderVerif(); }
+    else if (t.dataset.vdel) { S.vconfirm = true; renderVerif(); }
+    else if (t.dataset.vcancel) { S.vconfirm = null; renderVerif(); }
+    else if (t.dataset.vconfirm) { doVDelete(); }
+  });
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.dataset.v1zero) { S.v1.zero = t.checked; S.v1.chk = {}; S.vconfirm = null; renderVerif(); }
+    else if (t.dataset.vall) {
+      var on = t.checked;
+      if (S.view === 'verif1') v1Rows().forEach(function (r) { if (on) S.v1.chk[r.id] = true; else delete S.v1.chk[r.id]; });
+      else v2Groups().forEach(function (g) { if (on) S.v2.chk[g.key] = true; else delete S.v2.chk[g.key]; });
+      S.vconfirm = null; renderVerif();
+    } else if (t.dataset.vk) {
+      if (t.dataset.vk === '1') { if (t.checked) S.v1.chk[t.dataset.vid] = true; else delete S.v1.chk[t.dataset.vid]; }
+      else { var g = S.v2list[Number(t.dataset.vid)]; if (g) { if (t.checked) S.v2.chk[g.key] = true; else delete S.v2.chk[g.key]; } }
+      S.vconfirm = null;
+      var tr_ = t.closest('tr');
+      if (tr_) { tr_.classList.toggle('checked', t.checked); tr_.cells[1].textContent = t.checked ? 'Normal → supprimer' : 'À traiter'; }
+      var cf = document.querySelector('#verPanel .confirm'); if (cf) cf.remove();
+      updateVCount();
     }
   });
 
