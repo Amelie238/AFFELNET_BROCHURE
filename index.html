@@ -283,7 +283,7 @@
 
   function proposals(etab, lib, code, mnemo, tgt) {
     var rows = S.byEtab[etab] || [];
-    var split = !!(tgt && tgt.status === 'none');   // propositions des « Saisies manuelles » : scindées par option
+    var split = !!tgt;   // propositions de toutes les catégories : scindées par option (libopt6L / libopt7L)
     var groups = {};
     rows.forEach(function (r) {
       var o6 = (split && hasOpt(r.opt6)) ? r.opt6 : '', o7 = (split && hasOpt(r.opt7)) ? r.opt7 : '';
