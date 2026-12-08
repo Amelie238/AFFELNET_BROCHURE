@@ -14,6 +14,7 @@
   button { font: inherit; padding: 6px 12px; border: 1px solid var(--line); background: var(--soft); border-radius: 6px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #btnApply { font-size: 16px; font-weight: 700; padding: 11px 26px; border-radius: 8px; box-shadow: 0 2px 8px rgba(37,99,235,.35); }
   button.small { padding: 2px 8px; font-size: 12px; }
   button:disabled { opacity: .5; cursor: default; }
   .chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
@@ -68,7 +69,7 @@
 
 <div class="bar">
   <button id="btnApply" class="primary" disabled>Remplir la table : 0 ligne cochée</button>
-  <input type="search" id="search" placeholder="Filtrer (établissement, formation…)" size="32">
+  <input type="search" id="search" placeholder="Filtrer : plusieurs mots possibles (ex. 024 2NDE GENERALE)" size="44">
   <label><input type="checkbox" id="chkHide"> Masquer les effectifs de présents déjà complétés</label>
 </div>
 <div class="bar" id="verBar" style="position:static"><b>Vérifications :</b>
@@ -76,7 +77,7 @@
   <button data-view="verif2">🔎 2 · CONSTAT-1 / CONSTAT-2 / CONSTAT-A : lignes non utilisées</button>
   <button data-view="main">↩ Tableau principal</button>
 </div>
-<div class="bar" id="impBar" style="position:static"><b>Remplacer une table par un fichier Excel :</b></div>
+<div class="bar" id="impBar" style="position:static"><b>Excel :</b> <span class="muted">📥 remplacer la table par un fichier · 📤 exporter</span></div>
 <div id="impPanel"></div>
 <div id="msg"></div>
 <div class="chips" id="chips"></div>
@@ -105,8 +106,8 @@
     cumulLib: 'UNIT.LOCALIS.INCLUS.SCOL.DISP.COLLECTIF',   // formation cumulée avec la formation exacte si même classe (Div1)
     sourceA: {
       name: 'CONSTAT-A', niveau: 'A',
-      cols: { mn: 'Mnémonique', lib: 'Libellé formation', den: 'Den. comp. étab. acc.', ville: 'Ville étab. acc.' },
-      optcols: { sexe: 'Sexe', div: 'Div1' }
+      cols: { mn: 'Mnémonique', lib: 'Libellé formation', den: 'Den. comp. étab. acc.', ville: 'Ville étab. acc.', nf: 'Nb filles', ng: 'Nb garçons', ti: 'Total inscrits' },
+      optcols: { div: 'Div1' }
     },
     excluded: ['COMMISSION APPRENTISSAGE', 'COMMISSION VOEUX DE RECENSEMENT', 'VOEU HORS ACADEMIE', 'VOEUX APPRENTISSAGE GENERIQUES'],
     scols: { etab: 'etab', libmef: 'libmef', mefst11u: 'mefst11u', libmefu: 'libmefu', sexe: 'Sexe' }
@@ -159,6 +160,17 @@
     throw new Error('Table introuvable : ' + name);
   }
 
+  function num(v) {
+    if (v === null || v === undefined || v === '') return 0;
+    var n = Number(String(v).replace(',', '.'));
+    return isNaN(n) ? 0 : n;
+  }
+  // CONSTAT-A : effectifs déjà agrégés (Nb filles -> F, Nb garçons -> G, Total inscrits -> Total)
+  function sumA(rows) {
+    var o = { F: 0, G: 0, T: 0 };
+    rows.forEach(function (x) { o.F += x.nf; o.G += x.ng; o.T += x.ti; });
+    return o;
+  }
   function akey(mn, lib, den, ville) { return [mn, lib, den, ville].map(norm).join('|'); }
 
   async function loadAll() {
@@ -220,7 +232,7 @@
       }
     }
     // CONSTAT-A : comparaison sur Mnémonique, Libellé formation, Den. comp. étab. acc., Ville étab. acc.
-    S.Akey = Object.create(null); S.Arows = []; S.Asexe = false; S.Atid = aId;
+    S.Akey = Object.create(null); S.Arows = []; S.Atid = aId;
     if (aId) {
       var ast = fetched[1 + srcIds.length], ak = Object.keys(ast), ac = {}, am = [];
       Object.keys(CFG.sourceA.cols).forEach(function (k) {
@@ -229,12 +241,12 @@
       });
       if (am.length) throw new Error('Colonnes introuvables dans ' + CFG.sourceA.name + ' : ' + am.join(', '));
       Object.keys(CFG.sourceA.optcols).forEach(function (k) { ac[k] = findKey(ak, CFG.sourceA.optcols[k]); });
-      S.Asexe = !!ac.sexe;
       for (var q = 0; q < ast.id.length; q++) {
         var ar = {
           tid: aId, rid: ast.id[q], niveau: CFG.sourceA.niveau,
           mn: tr(ast[ac.mn][q]), lib: tr(ast[ac.lib][q]), den: tr(ast[ac.den][q]), ville: tr(ast[ac.ville][q]),
-          sexe: ac.sexe ? tr(ast[ac.sexe][q]) : '', div: ac.div ? tr(ast[ac.div][q]) : ''
+          nf: num(ast[ac.nf][q]), ng: num(ast[ac.ng][q]), ti: num(ast[ac.ti][q]),
+          div: ac.div ? tr(ast[ac.div][q]) : ''
         };
         ar.nm = norm(ar.mn); ar.nl = norm(ar.lib); ar.nd = norm(ar.den); ar.nv = norm(ar.ville);
         ar.key = ar.nm + '|' + ar.nl + '|' + ar.nd + '|' + ar.nv;
@@ -292,7 +304,7 @@
         if (sc >= 60) {
           var g = { niveau: CFG.sourceA.niveau, libmef: x.lib, mef5: '', lib6: x.mn, dnc: x.den + (x.ville ? ' · ' + x.ville : ''), rows: rs, divs: {} };
           rs.forEach(function (r) { if (r.div) g.divs[r.div] = (g.divs[r.div] || 0) + 1; });
-          list.push({ g: g, score: sc, why: why, c: count(rs) });
+          list.push({ g: g, score: sc, why: why, c: sumA(rs) });
         }
       });
     }
@@ -337,8 +349,7 @@
       if (status === 'none' && S.Atid && mnemo && lib) {
         var ra = S.Akey[akey(mnemo, lib, denom, ville)];
         if (ra && ra.length) {
-          status = 'constata'; calc = count(ra);
-          if (!S.Asexe) { calc.F = Number(cur.F) || 0; calc.G = Number(cur.G) || 0; }
+          status = 'constata'; calc = sumA(ra);
           ra.forEach(function (x) { x.used = true; });
         }
       }
@@ -391,9 +402,18 @@
   }
 
   // ---------- Filtre / tri ----------
-  function matches(r) {
+  // recherche multi-mots : chaque mot saisi doit se retrouver quelque part dans la ligne (colonnes cumulées)
+  function searchOK(text) {
     if (!S.search) return true;
-    return norm(r.etab + ' ' + r.libetab + ' ' + r.lib + ' ' + r.code + ' ' + r.mnemo).indexOf(norm(S.search)) >= 0;
+    var h = norm(text), ws = S.search.split(/\s+/);
+    for (var i = 0; i < ws.length; i++) {
+      var w = norm(ws[i]);
+      if (w && h.indexOf(w) < 0) return false;
+    }
+    return true;
+  }
+  function matches(r) {
+    return searchOK(r.etab + ' ' + r.libetab + ' ' + r.lib + ' ' + r.code + ' ' + r.mnemo + ' ' + r.denom + ' ' + r.ville);
   }
   function filtered() {
     var rows = S.results.filter(function (r) {
@@ -720,10 +740,10 @@
         out.push(g);
       }
       g.ids.push(x.rid);
-      if (x.sexe === '2') g.F++; else if (x.sexe === '1') g.G++;
+      g.F += x.nf; g.G += x.ng;
       if (x.div) g.divs[x.div] = (g.divs[x.div] || 0) + 1;
     });
-    if (q) out = out.filter(function (g) { return norm(g.etab + ' ' + g.dnc + ' ' + g.libmef + ' ' + g.mef5 + ' ' + g.lib6).indexOf(q) >= 0; });
+    out = out.filter(function (g) { return searchOK(g.etab + ' ' + g.dnc + ' ' + g.libmef + ' ' + g.mef5 + ' ' + g.lib6); });
     out.sort(function (a, b) { return (a.etab + '|' + a.libmef + '|' + a.niveau).localeCompare(b.etab + '|' + b.libmef + '|' + b.niveau, 'fr', { numeric: true }); });
     return out;
   }
@@ -883,10 +903,47 @@
       b.dataset.imp = n;
       bar.appendChild(b);
     });
+    var eb = document.createElement('button');
+    eb.textContent = '📤 Exporter ' + CFG.target + ' (Excel)';
+    eb.dataset.export = '1';
+    bar.appendChild(eb);
     var f = document.createElement('input');
     f.type = 'file'; f.id = 'fileImp'; f.accept = '.xlsx,.xlsm,.xls,.csv'; f.style.display = 'none';
     bar.appendChild(f);
   })();
+
+  async function doExport() {
+    try {
+      setMsg('Préparation de l’export…', 'info');
+      await loadXLSX();
+      var t = await grist.docApi.fetchTable(S.tableId);
+      var keys = Object.keys(t).filter(function (k) { return k !== 'id' && k !== 'manualSort'; });
+      var labels = {}, order = {};
+      try {
+        var tt = await grist.docApi.fetchTable('_grist_Tables');
+        var tc = await grist.docApi.fetchTable('_grist_Tables_column');
+        var ref = null, i, j;
+        for (i = 0; i < tt.id.length; i++) if (tt.tableId[i] === S.tableId) ref = tt.id[i];
+        for (j = 0; j < tc.id.length; j++) if (tc.parentId[j] === ref) { labels[tc.colId[j]] = tc.label[j] || tc.colId[j]; order[tc.colId[j]] = tc.parentPos[j]; }
+      } catch (e2) { labels = {}; order = {}; }
+      keys.sort(function (a, b) {
+        var oa = order[a], ob = order[b];
+        return (oa === undefined || ob === undefined) ? 0 : oa - ob;
+      });
+      var aoa = [keys.map(function (k) { return labels[k] || k; })];
+      for (var r = 0; r < t.id.length; r++) {
+        aoa.push(keys.map(function (k) {
+          var v = t[k][r];
+          return (v && typeof v === 'object') ? JSON.stringify(v) : v;
+        }));
+      }
+      var wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), CFG.target.substring(0, 31));
+      XLSX.writeFile(wb, CFG.target + '_' + new Date().toISOString().slice(0, 10) + '.xlsx');
+      setMsg('Export lancé : ' + (aoa.length - 1) + ' ligne(s) de ' + CFG.target + '. Si aucun fichier n’apparaît, le navigateur bloque peut-être les téléchargements depuis Grist.', 'okk');
+    } catch (err) { setMsg('Erreur pendant l’export : ' + err.message, 'err'); }
+  }
+  document.addEventListener('click', function (e) { if (e.target.dataset.export) doExport(); });
 
   function requiredFor(name) {
     if (name === CFG.sourceA.name) return [CFG.sourceA.cols.mn, CFG.sourceA.cols.lib];
