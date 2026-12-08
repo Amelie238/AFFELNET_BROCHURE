@@ -60,6 +60,8 @@
   .imp ul { margin: 4px 0 8px 18px; padding: 0; }
   .imp .warn { color: var(--bad); font-weight: 600; }
   .confirm { border:1px solid var(--bad); background:#fffaf0; border-radius:8px; padding:8px 10px; margin:8px 0; }
+  .exp { border:1px solid var(--accent); background:#f5f9ff; border-radius:8px; padding:10px; margin:8px 0; }
+  .exp label { display:inline-block; min-width: 250px; margin: 2px 12px 2px 0; }
   .muted { color: var(--muted); }
   .diff { color: var(--warn); font-weight: 600; }
 </style>
@@ -79,6 +81,7 @@
 </div>
 <div class="bar" id="impBar" style="position:static"><b>Excel :</b> <span class="muted">📥 remplacer la table par un fichier · 📤 exporter</span></div>
 <div id="impPanel"></div>
+<div id="expPanel"></div>
 <div id="msg"></div>
 <div class="chips" id="chips"></div>
 <div class="wrap" id="out"></div>
@@ -103,6 +106,7 @@
       T: 'PRESENTS'
     },
     optcols: { libetab: 'LIB ETAB', denom: 'DENOM COMPL', ville: 'VILLE' },   // colonnes facultatives (ajouter commission: 'nom de colonne' pour réactiver l'exclusion)
+    optKeys: ['CCDES', 'SC-IG', 'DANSE', 'MUSIQ', 'THEAT'],   // options qui scindent les propositions (colonnes libopt6L / libopt7L)
     cumulLib: 'UNIT.LOCALIS.INCLUS.SCOL.DISP.COLLECTIF',   // formation cumulée avec la formation exacte si même classe (Div1)
     sourceA: {
       name: 'CONSTAT-A', niveau: 'A',
@@ -209,8 +213,10 @@
       c.dnc = findKey(sk, 'dnc');
       c.div = findKey(sk, 'Div1');
       c.mefx = findKey(sk, 'mef');
+      c.opt6 = findKey(sk, 'libopt6L');
+      c.opt7 = findKey(sk, 'libopt7L');
       var colE = st[c.etab], colM = st[c.mefst11u], colU = st[c.libmefu], colL = st[c.libmef], colS = st[c.sexe];
-      var colD = c.dnc ? st[c.dnc] : null, colV = c.div ? st[c.div] : null, colX = c.mefx ? st[c.mefx] : null;
+      var colD = c.dnc ? st[c.dnc] : null, colV = c.div ? st[c.div] : null, colX = c.mefx ? st[c.mefx] : null, colO6 = c.opt6 ? st[c.opt6] : null, colO7 = c.opt7 ? st[c.opt7] : null;
       var niv = CFG.sources[s].niveau, n = st.id.length;
       for (var i = 0; i < n; i++) {
         var etab = tr(colE[i]);
@@ -220,6 +226,7 @@
           tid: sid, rid: st.id[i], niveau: niv,
           libmef: tr(colL[i]),
           mefFull: mef, mefx: colX ? tr(colX[i]) : '',
+          opt6: colO6 ? tr(colO6[i]) : '', opt7: colO7 ? tr(colO7[i]) : '',
           mef5: mef.slice(-5),
           lib6: lu.slice(0, 6),
           sexe: tr(colS[i]),
@@ -276,10 +283,12 @@
 
   function proposals(etab, lib, code, mnemo, tgt) {
     var rows = S.byEtab[etab] || [];
+    var split = !!(tgt && tgt.status === 'none');   // propositions des « Saisies manuelles » : scindées par option
     var groups = {};
     rows.forEach(function (r) {
-      var k = r.niveau + '||' + r.libmef + '||' + r.mef5 + '||' + r.lib6;
-      var gg = groups[k] = groups[k] || { niveau: r.niveau, libmef: r.libmef, mef5: r.mef5, lib6: r.lib6, dnc: r.dnc, rows: [], divs: {} };
+      var o6 = (split && hasOpt(r.opt6)) ? r.opt6 : '', o7 = (split && hasOpt(r.opt7)) ? r.opt7 : '';
+      var k = r.niveau + '||' + r.libmef + '||' + r.mef5 + '||' + r.lib6 + '||' + o6 + '||' + o7;
+      var gg = groups[k] = groups[k] || { niveau: r.niveau, libmef: r.libmef, mef5: r.mef5, lib6: r.lib6, dnc: r.dnc, o6: o6, o7: o7, rows: [], divs: {} };
       gg.rows.push(r);
       if (r.div) gg.divs[r.div] = (gg.divs[r.div] || 0) + 1;
     });
@@ -529,6 +538,14 @@
     updateApply();
   }
 
+  function hasOpt(v) {
+    var u = String(v || '').toUpperCase();
+    return CFG.optKeys.some(function (k) { return u.indexOf(k) >= 0; });
+  }
+  function optLine(g) {
+    if (!g.o6 && !g.o7) return '';
+    return '<div class="s">options : ' + (g.o6 ? 'libopt6L = ' + esc(g.o6) : '') + (g.o6 && g.o7 ? ' · ' : '') + (g.o7 ? 'libopt7L = ' + esc(g.o7) : '') + '</div>';
+  }
   function divLine(g) {
     var k = Object.keys(g.divs || {}).sort();
     return k.length ? '<div class="s">classes (Div1) : ' + esc(k.map(function (d) { return d + ' (' + g.divs[d] + ')'; }).join(', ')) + '</div>' : '';
@@ -571,7 +588,7 @@
         h += '<div class="prop"><input type="checkbox" data-pc="' + r.id + '" data-pi="' + i + '"' + (sel[i] ? ' checked' : '') + ' title="Cocher pour cumuler">' +
           '<div class="l"><b>' + esc(x.g.libmef) + '</b> <span class="muted">(' + esc(x.g.niveau === CFG.sourceA.niveau ? CFG.sourceA.name : x.g.niveau) + ')</span>' +
           (dn ? ' <span class="muted">· dnc : ' + esc(dn) + '</span>' : '') +
-          '<div class="s">code ' + esc(x.g.mef5) + ' · mnémo ' + esc(x.g.lib6) + (x.why.length ? ' · ' + esc(x.why.join(', ')) : '') + '</div>' + divLine(x.g) + '</div>' +
+          '<div class="s">code ' + esc(x.g.mef5) + ' · mnémo ' + esc(x.g.lib6) + (x.why.length ? ' · ' + esc(x.why.join(', ')) : '') + '</div>' + divLine(x.g) + optLine(x.g) + '</div>' +
           '<div>F ' + x.c.F + ' · G ' + x.c.G + ' · Total ' + x.c.T + '</div>' +
           '<button class="small" data-prop="' + r.id + '" data-f="' + x.c.F + '" data-g="' + x.c.G + '" data-t="' + x.c.T + '">Choisir seule</button></div>';
       });
@@ -935,38 +952,82 @@
     bar.appendChild(f);
   })();
 
-  async function doExport() {
+  // métadonnées des colonnes (libellé, type, formule, position) — facultatives
+  async function colMeta(tableId) {
+    try {
+      var tt = await grist.docApi.fetchTable('_grist_Tables');
+      var tc = await grist.docApi.fetchTable('_grist_Tables_column');
+      var ref = null, out = {}, i;
+      for (i = 0; i < tt.id.length; i++) if (tt.tableId[i] === tableId) ref = tt.id[i];
+      for (i = 0; i < tc.id.length; i++) {
+        if (tc.parentId[i] === ref) out[tc.colId[i]] = { label: tc.label[i] || tc.colId[i], type: tc.type[i] || '', isFormula: !!tc.isFormula[i], formula: tc.formula[i] || '', pos: tc.parentPos[i] };
+      }
+      return out;
+    } catch (e) { return null; }
+  }
+
+  S.expOff = {};
+  async function openExport() {
     try {
       setMsg('Préparation de l’export…', 'info');
       await loadXLSX();
       var t = await grist.docApi.fetchTable(S.tableId);
+      var meta = await colMeta(S.tableId);
       var keys = Object.keys(t).filter(function (k) { return k !== 'id' && k !== 'manualSort'; });
-      var labels = {}, order = {};
-      try {
-        var tt = await grist.docApi.fetchTable('_grist_Tables');
-        var tc = await grist.docApi.fetchTable('_grist_Tables_column');
-        var ref = null, i, j;
-        for (i = 0; i < tt.id.length; i++) if (tt.tableId[i] === S.tableId) ref = tt.id[i];
-        for (j = 0; j < tc.id.length; j++) if (tc.parentId[j] === ref) { labels[tc.colId[j]] = tc.label[j] || tc.colId[j]; order[tc.colId[j]] = tc.parentPos[j]; }
-      } catch (e2) { labels = {}; order = {}; }
-      keys.sort(function (a, b) {
-        var oa = order[a], ob = order[b];
-        return (oa === undefined || ob === undefined) ? 0 : oa - ob;
+      if (meta) keys.sort(function (a, b) {
+        var pa = meta[a] ? meta[a].pos : 1e12, pb = meta[b] ? meta[b].pos : 1e12;
+        return pa - pb;
       });
-      var aoa = [keys.map(function (k) { return labels[k] || k; })];
-      for (var r = 0; r < t.id.length; r++) {
+      S.exp = { t: t, keys: keys, meta: meta };
+      renderExport();
+      setMsg('', '');
+    } catch (err) { setMsg('Erreur pendant l’export : ' + err.message, 'err'); }
+  }
+  function renderExport() {
+    var el = document.getElementById('expPanel'), X = S.exp;
+    if (!X) { el.innerHTML = ''; return; }
+    var h = '<div class="exp"><b>Export de ' + esc(CFG.target) + '</b> — ' + X.t.id.length + ' ligne(s). Décochez les colonnes à ne pas exporter :<p>';
+    X.keys.forEach(function (k) {
+      var m = X.meta && X.meta[k];
+      var tag = m ? (m.isFormula && m.formula ? ' <span class="muted">(formule)</span>' : (m.type ? ' <span class="muted">(' + esc(m.type) + ')</span>' : '')) : '';
+      h += '<label><input type="checkbox" data-expk="' + esc(k) + '"' + (S.expOff[k] ? '' : ' checked') + '> ' + esc(m ? m.label : k) + tag + '</label>';
+    });
+    h += '</p><button data-expall="1" class="small">Tout cocher</button> <button data-expall="0" class="small">Tout décocher</button> ' +
+      '<button class="primary" data-expgo="1">Télécharger le fichier Excel</button> <button data-expclose="1">Fermer</button></div>';
+    el.innerHTML = h;
+  }
+  function downloadExport() {
+    var X = S.exp;
+    try {
+      var keys = X.keys.filter(function (k) { return !S.expOff[k]; });
+      if (!keys.length) { setMsg('Cochez au moins une colonne à exporter.', 'err'); return; }
+      var aoa = [keys.map(function (k) { return X.meta && X.meta[k] ? X.meta[k].label : k; })];
+      for (var r = 0; r < X.t.id.length; r++) {
         aoa.push(keys.map(function (k) {
-          var v = t[k][r];
+          var v = X.t[k][r];
           return (v && typeof v === 'object') ? JSON.stringify(v) : v;
         }));
       }
       var wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), CFG.target.substring(0, 31));
       XLSX.writeFile(wb, CFG.target + '_' + new Date().toISOString().slice(0, 10) + '.xlsx');
-      setMsg('Export lancé : ' + (aoa.length - 1) + ' ligne(s) de ' + CFG.target + '. Si aucun fichier n’apparaît, le navigateur bloque peut-être les téléchargements depuis Grist.', 'okk');
+      setMsg('Export lancé : ' + (aoa.length - 1) + ' ligne(s), ' + keys.length + ' colonne(s). Si aucun fichier n’apparaît, le navigateur bloque peut-être les téléchargements depuis Grist.', 'okk');
     } catch (err) { setMsg('Erreur pendant l’export : ' + err.message, 'err'); }
   }
-  document.addEventListener('click', function (e) { if (e.target.dataset.export) doExport(); });
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (t.dataset.export) openExport();
+    else if (t.dataset.expgo) downloadExport();
+    else if (t.dataset.expclose) { S.exp = null; renderExport(); }
+    else if (t.dataset.expall && S.exp) {
+      S.exp.keys.forEach(function (k) { if (t.dataset.expall === '1') delete S.expOff[k]; else S.expOff[k] = true; });
+      renderExport();
+    }
+  });
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.dataset.expk !== undefined) { if (t.checked) delete S.expOff[t.dataset.expk]; else S.expOff[t.dataset.expk] = true; }
+  });
 
   function requiredFor(name) {
     if (name === CFG.sourceA.name) return [CFG.sourceA.cols.mn, CFG.sourceA.cols.lib];
@@ -993,13 +1054,15 @@
     var ids = await grist.docApi.listTables();
     I.tableId = await resolveTableId(I.name, ids);
     var t = await grist.docApi.fetchTable(I.tableId);
+    I.meta = await colMeta(I.tableId);
     var keys = Object.keys(t).filter(function (k) { return k !== 'id' && k !== 'manualSort'; });
     var body = arr.slice(1).filter(function (r) {
       return r.some(function (v) { return v !== null && v !== undefined && v !== ''; });
     });
-    var keepAll = (I.name === CFG.target);   // AFFECTATION : import intégral, colonnes manquantes créées
+    var keepAll = (I.name === CFG.target);   // AFFECTATION : import intégral, colonnes manquantes créées (option)
     var headers = arr[0].map(function (h) { return h == null ? '' : String(h).trim(); });
-    I.map = []; I.unknown = []; I.newCols = [];
+    I.map = []; I.unknown = []; I.newCols = []; I.formulaCols = []; I.dups = [];
+    if (I.create === undefined) I.create = true;
     var used = {};
     headers.forEach(function (h, idx) {
       if (!h && keepAll) {
@@ -1008,12 +1071,17 @@
       }
       if (!h) return;
       var key = findKey(keys, h);
-      if (key && !used[key]) { used[key] = 1; I.map.push({ idx: idx, key: key }); }
-      else if (keepAll) I.newCols.push({ idx: idx, label: h, kind: guessKind(body, idx) });
+      if (key && used[key]) { I.dups.push(h); return; }          // en-tête en double : ignoré
+      if (key) {
+        used[key] = 1;
+        var m = I.meta && I.meta[key];
+        if (m && m.isFormula && m.formula) I.formulaCols.push({ header: h, key: key });   // colonne de formule : non importable
+        else I.map.push({ idx: idx, key: key, header: h });
+      } else if (keepAll) I.newCols.push({ idx: idx, label: h, kind: guessKind(body, idx) });
       else I.unknown.push(h);
     });
     I.missing = keys.filter(function (k) { return !used[k]; });
-    var mapped = I.map.map(function (m) { return m.key; });
+    var mapped = I.map.concat(I.formulaCols).map(function (m) { return m.key; });
     var allLabels = headers.filter(function (h) { return h; });
     I.requiredMissing = requiredFor(I.name).filter(function (w) { return !findKey(mapped, w) && !(keepAll && findKey(allLabels, w)); });
     I.block = !keepAll && I.requiredMissing.length > 0;
@@ -1025,6 +1093,9 @@
         var v = t[k][i];
         if (v !== null && v !== undefined && v !== '') { kind = typeof v; break; }
       }
+      var m = I.meta && I.meta[k];
+      if (m && /^(Text|Choice)$/.test(m.type)) kind = 'string';
+      else if (m && /^(Numeric|Int)$/.test(m.type)) kind = 'number';
       I.sample[k] = kind;
     });
     I.rows = body;
@@ -1042,15 +1113,21 @@
       }).join('') + '</select></p>';
     }
     h += '<ul><li><b>' + I.rows.length + '</b> ligne(s) dans le fichier, <b>' + I.oldIds.length + '</b> ligne(s) actuellement dans la table</li>' +
-      '<li><b>' + I.map.length + '</b> colonne(s) déjà présente(s) dans la table</li>';
+      '<li><b>' + I.map.length + '</b> colonne(s) importée(s) dans des colonnes existantes de la table</li>';
+    if (I.formulaCols.length) h += '<li class="warn">Colonnes de formule dans Grist, non importables (valeurs recalculées par Grist) : ' + esc(I.formulaCols.map(function (c) { return c.header + ' → ' + c.key; }).join(', ')) + '</li>';
+    if (I.dups.length) h += '<li>En-têtes en double dans le fichier, ignorés : ' + esc(I.dups.join(', ')) + '</li>';
     if (keepAll) {
-      if (I.newCols.length) h += '<li><b>' + I.newCols.length + '</b> colonne(s) du fichier absente(s) de la table, qui seront créées : ' + esc(I.newCols.map(function (c) { return c.label; }).join(', ')) + '</li>';
+      if (I.newCols.length) h += '<li><b>' + I.newCols.length + '</b> colonne(s) du fichier absente(s) de la table : ' + esc(I.newCols.map(function (c) { return c.label; }).join(', ')) +
+        '<br><label><input type="checkbox" data-impcreate="1"' + (I.create ? ' checked' : '') + '> Créer ces colonnes dans la table (sinon elles sont ignorées)</label></li>';
       h += '<li>Import intégral : toutes les lignes du fichier sont importées telles quelles, doublons compris (seules les lignes totalement vides sont ignorées).</li>';
     } else if (I.unknown.length) {
       h += '<li>Colonnes du fichier ignorées (absentes de la table) : ' + esc(I.unknown.join(', ')) + '</li>';
     }
     if (I.missing.length) h += '<li>Colonnes de la table absentes du fichier (resteront vides) : ' + esc(I.missing.join(', ')) + '</li>';
     h += '</ul>';
+    h += '<details><summary>Correspondance des colonnes (en-tête Excel → colonne Grist, type)</summary><table><thead><tr><th>Excel</th><th>Grist</th><th>Type</th></tr></thead><tbody>' +
+      I.map.map(function (m) { var mt = I.meta && I.meta[m.key]; return '<tr><td>' + esc(m.header) + '</td><td>' + esc(m.key) + '</td><td>' + esc(mt ? mt.type : '') + '</td></tr>'; }).join('') +
+      '</tbody></table></details>';
     if (I.block) h += '<p class="warn">Colonnes indispensables absentes du fichier : ' + esc(I.requiredMissing.join(', ')) + '. Remplacement impossible.</p>';
     else {
       if (I.requiredMissing.length) h += '<p class="warn">Attention : colonnes utilisées par le widget absentes du fichier : ' + esc(I.requiredMissing.join(', ')) + '.</p>';
@@ -1074,14 +1151,15 @@
     if (!I) return;
     var added = false;
     try {
-      // 1. création des colonnes manquantes (AFFECTATION)
-      for (var c = 0; c < (I.newCols || []).length; c++) {
-        var nc = I.newCols[c];
+      // 1. création des colonnes manquantes (AFFECTATION, si l'option est cochée)
+      var toCreate = I.create === false ? [] : (I.newCols || []);
+      for (var c = 0; c < toCreate.length; c++) {
+        var nc = toCreate[c];
         var res = await grist.docApi.applyUserActions([['AddColumn', I.tableId, nc.label, { type: nc.kind === 'number' ? 'Numeric' : 'Text', label: nc.label, isFormula: false }]]);
         var rv = res && res.retValues && res.retValues[0];
         var colId = (rv && rv.colId) || nc.label;
         I.sample[colId] = nc.kind;
-        I.map.push({ idx: nc.idx, key: colId });
+        I.map.push({ idx: nc.idx, key: colId, header: nc.label });
       }
       I.newCols = [];
       // 2. ajout de toutes les lignes du fichier
@@ -1096,15 +1174,35 @@
         added = true;
         setMsg('Import… ' + Math.min(i + CH, I.rows.length) + ' / ' + I.rows.length + ' lignes ajoutées', 'info');
       }
-      // 3. suppression des anciennes lignes
+      // 3. contrôle : les valeurs du fichier ont-elles bien été conservées par Grist ?
+      var lost = [];
+      try {
+        var chk = await grist.docApi.fetchTable(I.tableId);
+        var oldSet = {};
+        I.oldIds.forEach(function (id) { oldSet[id] = true; });
+        I.map.forEach(function (m) {
+          var expected = 0, kept = 0, q;
+          I.rows.forEach(function (r) { var v = r[m.idx]; if (v !== null && v !== undefined && v !== '') expected++; });
+          for (q = 0; q < chk.id.length; q++) {
+            if (oldSet[chk.id[q]]) continue;
+            var v2 = chk[m.key][q];
+            if (v2 !== null && v2 !== undefined && v2 !== '') kept++;
+          }
+          if (kept < expected) lost.push(m.header + ' (' + kept + '/' + expected + ' valeurs conservées)');
+        });
+      } catch (e3) { lost = []; }
+      // 4. suppression des anciennes lignes
       for (var j = 0; j < I.oldIds.length; j += CH) {
         await grist.docApi.applyUserActions([['BulkRemoveRecord', I.tableId, I.oldIds.slice(j, j + CH)]]);
       }
-      var n = I.rows.length, name = I.name;
+      var n = I.rows.length, name = I.name, fcols = I.formulaCols.map(function (x) { return x.header; });
       S.imp = null; renderImport();
       S.chk = {}; S.man = {}; S.pick = {}; S.pc = {}; S.plist = {}; S.open = {};
       await loadAll();
-      setMsg('« ' + name + ' » remplacée : ' + n + ' ligne(s) importée(s).', 'okk');
+      var extra = '';
+      if (fcols.length) extra += ' Colonnes de formule non importées : ' + fcols.join(', ') + '.';
+      if (lost.length) extra += ' Attention, valeurs non conservées par Grist (type de colonne incompatible ?) : ' + lost.join(', ') + '.';
+      setMsg('« ' + name + ' » remplacée : ' + n + ' ligne(s) importée(s).' + extra, (lost.length || fcols.length) ? 'err' : 'okk');
     } catch (e) {
       setMsg('Erreur pendant l’import : ' + e.message + (added ? ' — des lignes ont pu être ajoutées sans suppression des anciennes : vérifiez la table.' : ' — les lignes de la table n’ont pas été supprimées (des colonnes ont pu être créées).'), 'err');
     }
@@ -1132,6 +1230,8 @@
         S.imp = { name: impName, file: file.name, wb: wb, sheet: wb.SheetNames[0] };
         setMsg('', '');
         await prepareImport();
+      } else if (t.dataset.impcreate && S.imp) {
+        S.imp.create = t.checked;
       } else if (t.dataset.impsheet && S.imp) {
         S.imp.sheet = t.value;
         await prepareImport();
