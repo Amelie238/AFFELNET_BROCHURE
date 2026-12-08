@@ -296,6 +296,8 @@
       var tm = norm(tgt.mnemo), tlb = norm(tgt.lib), td = norm(tgt.denom), tv = norm(tgt.ville);
       Object.keys(S.Akey).forEach(function (k) {
         var rs = S.Akey[k], x = rs[0], sc = 0, why = [];
+        // CONSTAT-A n'est proposée que si la formation correspond (même mnémonique ou même libellé)
+        if (!((tm && x.nm === tm) || (tlb && x.nl === tlb))) return;
         if (tm && x.nm === tm) { sc += 60; why.push('mnémonique = ' + x.mn); }
         if (tlb && x.nl === tlb) { sc += 60; why.push('libellé identique'); }
         else { var j2 = jaccard(tl, tokens(x.lib)); sc += Math.round(j2 * 40); if (j2 > 0) why.push('libellé proche (' + Math.round(j2 * 100) + '%)'); }
