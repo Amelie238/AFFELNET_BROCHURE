@@ -208,8 +208,9 @@
       if (miss.length) throw new Error('Colonnes introuvables dans ' + CFG.sources[s].name + ' : ' + miss.join(', '));
       c.dnc = findKey(sk, 'dnc');
       c.div = findKey(sk, 'Div1');
+      c.mefx = findKey(sk, 'mef');
       var colE = st[c.etab], colM = st[c.mefst11u], colU = st[c.libmefu], colL = st[c.libmef], colS = st[c.sexe];
-      var colD = c.dnc ? st[c.dnc] : null, colV = c.div ? st[c.div] : null;
+      var colD = c.dnc ? st[c.dnc] : null, colV = c.div ? st[c.div] : null, colX = c.mefx ? st[c.mefx] : null;
       var niv = CFG.sources[s].niveau, n = st.id.length;
       for (var i = 0; i < n; i++) {
         var etab = tr(colE[i]);
@@ -218,6 +219,7 @@
         var row = {
           tid: sid, rid: st.id[i], niveau: niv,
           libmef: tr(colL[i]),
+          mefFull: mef, mefx: colX ? tr(colX[i]) : '',
           mef5: mef.slice(-5),
           lib6: lu.slice(0, 6),
           sexe: tr(colS[i]),
@@ -282,6 +284,8 @@
       if (r.div) gg.divs[r.div] = (gg.divs[r.div] || 0) + 1;
     });
     var tl = tokens(lib);
+    var exr = (S.lib[etab] && S.lib[etab][lib]) || [], ef = {}, em = {};
+    exr.forEach(function (x) { ef[x.mefFull] = true; em[x.mefx] = true; });
     var list = Object.keys(groups).map(function (k) {
       var g = groups[k];
       var score = 0, why = [];
@@ -290,9 +294,10 @@
       var j = jaccard(tl, tokens(g.libmef));
       score += Math.round(j * 50);
       if (j > 0) why.push('libellé proche (' + Math.round(j * 100) + '%)');
+      if (exr.length && g.rows.some(function (x) { return x.mefFull && ef[x.mefFull] && !em[x.mefx]; })) { score += 80; why.push('même mefst11u, mef différent'); }
       return { g: g, score: score, why: why, c: count(g.rows) };
     });
-    if (S.Atid && tgt) {
+    if (S.Atid && tgt && tgt.status === 'constata') {
       var tm = norm(tgt.mnemo), tlb = norm(tgt.lib), td = norm(tgt.denom), tv = norm(tgt.ville);
       Object.keys(S.Akey).forEach(function (k) {
         var rs = S.Akey[k], x = rs[0], sc = 0, why = [];
@@ -312,7 +317,7 @@
     }
     list.sort(function (a, b) { return b.score - a.score; });
     var good = list.filter(function (x) { return x.score > 0; });
-    return { list: (good.length ? good : list).slice(0, 10), hasEtab: rows.length > 0, relevant: good.length > 0 };
+    return { list: list, hasEtab: rows.length > 0, relevant: good.length > 0 };
   }
 
   function analyse() {
@@ -326,7 +331,7 @@
       var etab = tr(d[c.etab][i]), lib = tr(d[c.lib][i]), code = tr(d[c.code][i]), mnemo = tr(d[c.mnemo][i]);
       var libetab = c.libetab ? tr(d[c.libetab][i]) : '';
       var cur = { F: d[c.F][i], G: d[c.G][i], T: d[c.T][i] };
-      var status = 'none', calc = null, cumulN = 0;
+      var status = 'none', calc = null, cumulN = 0, cumulManual = false;
       var Le = S.lib[etab], Me = S.mn[etab];
       var exact = (lib && Le && Le[lib]) || [];
       if (exact.length) {
@@ -340,8 +345,16 @@
           exact.forEach(function (x) { x.used = true; });
           ul.forEach(function (x) { x.used = true; });
         } else {
-          status = 'exact'; calc = count(exact); exact.forEach(function (x) { x.used = true; });
-          if (mnemo && Me && Me[mnemo] && Me[mnemo].some(function (x) { return x.libmef !== lib && ed[x.div]; })) status = 'verif';
+          // même mefst11u (même etab) mais mef différent : pas de correspondance parfaite, cumul à choisir
+          var ef = {}, em = {};
+          exact.forEach(function (x) { ef[x.mefFull] = true; em[x.mefx] = true; });
+          var conf = (S.byEtab[etab] || []).some(function (x) { return x.mefFull && ef[x.mefFull] && !em[x.mefx]; });
+          calc = count(exact); exact.forEach(function (x) { x.used = true; });
+          if (conf) { status = 'cumul'; cumulManual = true; }
+          else {
+            status = 'exact';
+            if (mnemo && Me && Me[mnemo] && Me[mnemo].some(function (x) { return x.libmef !== lib && ed[x.div]; })) status = 'verif';
+          }
         }
       } else if (code && mnemo) {
         var fb = ((Me && Me[mnemo]) || []).filter(function (r) { return r.mef5 === code; });
@@ -355,7 +368,7 @@
           ra.forEach(function (x) { x.used = true; });
         }
       }
-      res.push({ id: d.id[i], etab: etab, libetab: libetab, lib: lib, code: code, mnemo: mnemo, denom: denom, ville: ville, cumulN: cumulN, cur: cur, status: status, calc: calc });
+      res.push({ id: d.id[i], etab: etab, libetab: libetab, lib: lib, code: code, mnemo: mnemo, denom: denom, ville: ville, cumulN: cumulN, cumulManual: cumulManual, cur: cur, status: status, calc: calc });
     }
     S.results = res;
     S.excluded = ex;
@@ -445,6 +458,7 @@
   function render() {
     var s = { all: 0, exact: 0, code: 0, none: 0, verif: 0, cumul: 0, constata: 0 }, hid = 0;
     S.results.forEach(function (r) {
+      if (!matches(r)) return;
       if (S.hideDone && isDone(r)) { hid++; return; }
       s.all++; s[r.status]++;
     });
@@ -533,18 +547,25 @@
   function detail(r) {
     var p = proposals(r.etab, r.lib, r.code, r.mnemo, r);
     S.plist[r.id] = p.list;
+    if (r.cumulManual && !S.pc[r.id]) {
+      var pre = {};
+      p.list.forEach(function (x, i) { if (x.g.niveau !== CFG.sourceA.niveau && x.g.libmef === r.lib) pre[i] = true; });
+      S.pc[r.id] = pre;
+    }
     var sel = S.pc[r.id] || {};
     var h = '<div class="detail"><h4>' + esc(r.etab) + (r.libetab ? ' · ' + esc(r.libetab) : '') + ' — ' + esc(r.lib) + '</h4>';
     var others = {};
     (S.byEtab[r.etab] || []).forEach(function (x) { if (x.dnc && norm(x.dnc) !== norm(r.libetab)) others[x.dnc] = 1; });
     var ol = Object.keys(others);
     if (ol.length) h += '<p class="muted">Nom de l’établissement dans les tables sources (dnc) : ' + esc(ol.join(' / ')) + '</p>';
-    if (r.status === 'cumul') h += '<p class="diff">Valeurs cumulées : formation exacte + ' + r.cumulN + ' ligne(s) « ' + esc(CFG.cumulLib) + ' » de la même classe (Div1).</p>';
+    if (r.status === 'cumul') h += r.cumulManual
+      ? '<p class="diff">Plusieurs libmef ont le même mefst11u avec un mef différent pour cet établissement : cochez ceux à cumuler (la formation exacte est pré-cochée) puis « Appliquer le cumul ».</p>'
+      : '<p class="diff">Valeurs cumulées : formation exacte + ' + r.cumulN + ' ligne(s) « ' + esc(CFG.cumulLib) + ' » de la même classe (Div1).</p>';
     if (r.status === 'verif') h += '<p class="diff">Correspondance parfaite trouvée, mais une autre formation de cet établissement a le même mnémonique dans la même classe (Div1) : vérifiez et cumulez au besoin.</p>';
     if (!p.list.length) {
       h += '<p class="muted">Aucune ligne pour cet établissement (« ' + esc(r.etab) + ' ») dans les tables 1ère et 2nde : vérifier l’identifiant ou cocher « À modifier manuellement ».</p>';
     } else {
-      h += '<p class="muted">' + (p.relevant ? 'Propositions trouvées pour cet établissement :' : 'Aucune formation proche ; formations présentes pour cet établissement :') + '</p>';
+      h += '<p class="muted">' + 'Toutes les formations de cet établissement (etab = ' + esc(r.etab) + ') dans CONSTAT-1 / CONSTAT-2, les plus proches en premier :' + '</p>';
       p.list.forEach(function (x, i) {
         var dn = dncOf(x.g, r);
         h += '<div class="prop"><input type="checkbox" data-pc="' + r.id + '" data-pi="' + i + '"' + (sel[i] ? ' checked' : '') + ' title="Cocher pour cumuler">' +
