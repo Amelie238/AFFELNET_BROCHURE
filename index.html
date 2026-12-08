@@ -382,7 +382,6 @@
     S.results = res;
     S.excluded = ex;
     render();
-    renderVerif();
   }
 
   // ---------- Valeurs à écrire ----------
@@ -536,6 +535,7 @@
     if (!rows.length) html = '<p class="muted">Aucune ligne dans cette vue.</p>';
     document.getElementById('out').innerHTML = html;
     updateApply();
+    if (S.view !== 'main') renderVerif();
   }
 
   function hasOpt(v) {
@@ -627,7 +627,7 @@
 
   // ---------- Événements ----------
   document.getElementById('btnApply').addEventListener('click', writeSelection);
-  document.getElementById('search').addEventListener('input', function (e) { S.search = e.target.value; render(); renderVerif(); });
+  document.getElementById('search').addEventListener('input', function (e) { S.search = e.target.value; render(); });
   document.getElementById('chkHide').addEventListener('change', function (e) { S.hideDone = e.target.checked; render(); });
 
   function byId(id) { return S.results.filter(function (r) { return String(r.id) === String(id); })[0]; }
@@ -647,6 +647,7 @@
       S.pick[id] = { F: Number(t.dataset.f), G: Number(t.dataset.g), T: Number(t.dataset.t) };
       if (S.man[id]) S.man[id].on = false;
       S.chk[id] = true;
+      if (S.v1) delete S.v1.chk[id];
       S.open[id] = false;
       render();
     }
@@ -662,6 +663,7 @@
       S.pick[idc] = { F: c.F, G: c.G, T: c.T };
       if (S.man[idc]) S.man[idc].on = false;
       S.chk[idc] = true;
+      if (S.v1) delete S.v1.chk[idc];
       S.open[idc] = false;
       render();
     }
@@ -798,6 +800,11 @@
     b.textContent = 'Supprimer les lignes cochées « normal » (' + n + (S.view === 'verif1' ? '' : ' groupe' + (n > 1 ? 's' : '')) + ')';
   }
 
+  function pendHtml(r) {
+    var v = vals(r);
+    if (!v) return '';
+    return '<div class="diff">En attente : F ' + v.F + ' · G ' + v.G + ' · Total ' + v.T + (S.chk[r.id] ? ' (à écrire avec « Remplir la table »)' : '') + '</div>';
+  }
   function renderVerif() {
     showView();
     var el = document.getElementById('verPanel');
@@ -811,13 +818,15 @@
         '<p><label><input type="checkbox" data-v1zero="1"' + (S.v1.zero ? ' checked' : '') + '> Considérer la valeur 0 comme « non renseignée »</label></p>';
       h += actionBar();
       h += '<table><thead><tr><th class="c"><input type="checkbox" data-vall="1"' + (all ? ' checked' : '') + ' title="Tout cocher « normal »"></th>' +
-        '<th>Normal ?</th><th>' + esc(CFG.tcols.etab) + '</th><th>' + esc(CFG.optcols.libetab) + '</th><th>' + esc(CFG.tcols.lib) + '</th><th>' + esc(CFG.tcols.code) + '</th><th>' + esc(CFG.tcols.mnemo) + '</th><th class="num">' + esc(CFG.tcols.T) + '</th><th>Analyse</th></tr></thead><tbody>';
+        '<th>Normal ?</th><th>' + esc(CFG.tcols.etab) + '</th><th>' + esc(CFG.optcols.libetab) + '</th><th>' + esc(CFG.tcols.lib) + '</th><th>' + esc(CFG.tcols.code) + '</th><th>' + esc(CFG.tcols.mnemo) + '</th><th class="num">' + esc(CFG.tcols.T) + '</th><th>Analyse</th><th></th></tr></thead><tbody>';
       rows.slice(0, MAXV).forEach(function (r) {
         var st = r.calc ? '<span class="tag t-code">Correspondance trouvée (Total ' + r.calc.T + ')</span>' : '<span class="tag t-none">Aucune correspondance</span>';
         h += '<tr' + (S.v1.chk[r.id] ? ' class="checked"' : '') + '><td class="c"><input type="checkbox" data-vk="1" data-vid="' + r.id + '"' + (S.v1.chk[r.id] ? ' checked' : '') + '></td>' +
           '<td>' + (S.v1.chk[r.id] ? 'Normal → supprimer' : 'À traiter') + '</td>' +
           '<td>' + esc(r.etab) + '</td><td>' + esc(r.libetab) + '</td><td>' + esc(r.lib) + '</td><td>' + esc(r.code) + '</td><td>' + esc(r.mnemo) + '</td>' +
-          '<td class="num">' + esc(isEmpty(r.cur.T) ? '' : r.cur.T) + '</td><td>' + st + '</td></tr>';
+          '<td class="num">' + esc(isEmpty(r.cur.T) ? '' : r.cur.T) + '</td><td>' + st + pendHtml(r) + '</td>' +
+          '<td><button class="small" data-open="' + r.id + '">' + (S.open[r.id] ? 'Fermer' : 'Propositions') + '</button></td></tr>';
+        if (S.open[r.id]) h += '<tr><td colspan="10">' + detail(r) + '</td></tr>';
       });
       h += '</tbody></table>';
       if (!rows.length) h += '<p class="muted">Aucune ligne concernée.</p>';
@@ -911,7 +920,7 @@
       else v2Groups().forEach(function (g) { if (on) S.v2.chk[g.key] = true; else delete S.v2.chk[g.key]; });
       S.vconfirm = null; renderVerif();
     } else if (t.dataset.vk) {
-      if (t.dataset.vk === '1') { if (t.checked) S.v1.chk[t.dataset.vid] = true; else delete S.v1.chk[t.dataset.vid]; }
+      if (t.dataset.vk === '1') { if (t.checked) { S.v1.chk[t.dataset.vid] = true; delete S.chk[t.dataset.vid]; } else delete S.v1.chk[t.dataset.vid]; }
       else { var g = S.v2list[Number(t.dataset.vid)]; if (g) { if (t.checked) S.v2.chk[g.key] = true; else delete S.v2.chk[g.key]; } }
       S.vconfirm = null;
       var tr_ = t.closest('tr');
